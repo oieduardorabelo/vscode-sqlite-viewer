@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0
+
 - **Query plan:** the new **Explain** button shows how SQLite runs a query, and marks full table scans and temporary indexes.
 - **Export as SQL:** `CREATE TABLE`, `INSERT` rows, and indexes. Values keep their exact type, so an import gives the same table back.
 - **Export as Markdown:** for issues, docs, and chats.

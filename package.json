@@ -2,7 +2,7 @@
   "name": "sqlite-viewer-grid-sql-er",
   "displayName": "SQLite Viewer: Grid, SQL & ER Diagram",
   "description": "Fast, read-only SQLite viewer with data grid, cell inspector, SQL query editor, interactive ER diagram, charts, and export to CSV, JSON, SQL and Markdown.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "oieduardorabelo",
   "license": "MIT",
   "icon": "media/icon.png",
