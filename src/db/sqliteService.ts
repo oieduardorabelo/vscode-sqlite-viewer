@@ -11,6 +11,7 @@ import {
   splitSqlStatements,
   validateReadOnlySql
 } from './sqlUtils';
+import { resolveForeignKeyTargets } from './foreignKeys';
 import type {
   CellDetailRequest,
   CellDetailResponse,
@@ -242,6 +243,7 @@ export class SqliteService {
               fromColumn: fk.from,
               toTable: fk.table,
               toColumn: fk.to ?? '',
+              targetExists: false,
               onUpdate: fk.on_update,
               onDelete: fk.on_delete
             });
@@ -303,6 +305,8 @@ export class SqliteService {
         views.push(tableInfo);
       }
     }
+
+    resolveForeignKeyTargets(tables);
 
     const sqliteVersion = String(this.querySingleValue<string>('SELECT sqlite_version()') ?? 'unknown');
     const pageSize = Number(this.querySingleValue<number>('PRAGMA page_size') ?? 0);

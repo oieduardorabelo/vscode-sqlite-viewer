@@ -1,4 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  describeForeignKeyJump,
+  getForeignKeyJump,
+  type ForeignKeyJump
+} from '@shared/db/foreignKeys';
+import { buildSelectSql } from '@shared/db/sqlUtils';
 import type {
   CellValue,
   ExportFormat,
@@ -15,11 +21,13 @@ import {
   looksLikeJson,
   shortType
 } from '../utils/format';
+import { copyCell, copyRow, type GridRow } from '../utils/copyRow';
 import { host } from '../vscode';
 import { ExportMenu } from './ExportMenu';
 import {
   IconChevronLeft,
   IconChevronRight,
+  IconCode,
   IconCopy,
   IconFilter,
   IconPlus,
@@ -34,19 +42,18 @@ interface DataGridProps {
   tableInfo: TableInfo;
   defaultPageSize: number;
   reloadToken: number;
+  fkJump: (ForeignKeyJump & { token: number }) | null;
   onSelectObject: (name: string) => void;
+  onJumpToForeignKey: (jump: ForeignKeyJump) => void;
+  onOpenInSql: (sql: string) => void;
+  onCloseInspector: () => void;
   onInspectCell: (selection: {
-    table: string;
     column: string;
-    rowOffset: number;
-    rowIndex: number;
-    colIndex: number;
     preview: CellValue;
-    sort: SortSpec | null;
-    search: string;
-    filters: FilterRule[];
+    fkJump: ForeignKeyJump | null;
+    row: GridRow;
   }) => void;
-  selectedCellKey: string | null;
+  selectedCell: { table: string; column: string; rowOffset: number } | null;
 }
 
 const FILTER_OPS: { value: FilterOperator; label: string; needsValue: boolean }[] = [
@@ -61,15 +68,32 @@ const FILTER_OPS: { value: FilterOperator; label: string; needsValue: boolean }[
   { value: 'is_not_null', label: 'NOT NULL', needsValue: false }
 ];
 
+interface RowsQuery {
+  sort: SortSpec | null;
+  search: string;
+  filters: FilterRule[];
+}
+
+const ARROW_DELTAS: Record<string, [row: number, col: number]> = {
+  ArrowUp: [-1, 0],
+  ArrowDown: [1, 0],
+  ArrowLeft: [0, -1],
+  ArrowRight: [0, 1]
+};
+
 const PAGE_SIZES = [25, 50, 100, 250, 500];
 
 export const DataGrid: React.FC<DataGridProps> = ({
   tableInfo,
   defaultPageSize,
   reloadToken,
+  fkJump,
   onSelectObject,
+  onJumpToForeignKey,
+  onOpenInSql,
+  onCloseInspector,
   onInspectCell,
-  selectedCellKey
+  selectedCell
 }) => {
   const [subTab, setSubTab] = useState<'rows' | 'schema'>('rows');
   const [page, setPage] = useState(1);
@@ -85,26 +109,48 @@ export const DataGrid: React.FC<DataGridProps> = ({
   const [newFilterOp, setNewFilterOp] = useState<FilterOperator>('contains');
   const [newFilterVal, setNewFilterVal] = useState('');
 
-  const [data, setData] = useState<RowsResponse | null>(null);
+  const [loaded, setLoaded] = useState<{ rows: RowsResponse; query: RowsQuery } | null>(null);
+  // Never show or copy rows of the previous table while the new one loads
+  const current = loaded?.rows.table === tableInfo.name ? loaded : null;
+  const data = current?.rows ?? null;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [refreshTick, setRefreshTick] = useState(0);
 
   const resizeRef = useRef<{ col: string; startX: number; startW: number } | null>(null);
+  const gridScrollRef = useRef<HTMLDivElement>(null);
 
-  // Reset per-table state when switching tables
+  // Reset per-table state when switching tables (or apply incoming FK jump filter)
   useEffect(() => {
+    setSubTab('rows');
     setPage(1);
     setPageInput('1');
     setSort(null);
     setSearchDraft('');
     setSearch('');
-    setFilters([]);
     setColWidths({});
     setNewFilterCol(tableInfo.columns[0]?.name ?? '');
     setError(null);
-  }, [tableInfo.name]);
+    if (fkJump) {
+      setFilters(
+        fkJump.match.map((m) => ({
+          id: `fk_${fkJump.token}_${m.column}`,
+          column: m.column,
+          op: 'equals',
+          value: m.value
+        }))
+      );
+      setShowFilterBar(true);
+    } else {
+      setFilters([]);
+    }
+  }, [tableInfo.name, fkJump?.token]);
+
+  // Row offsets point to other rows after these change, so drop the selection
+  useEffect(() => {
+    onCloseInspector();
+  }, [sort, search, filters, reloadToken, refreshTick, onCloseInspector]);
 
   // Debounce quick search
   useEffect(() => {
@@ -132,7 +178,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
       })
       .then((res) => {
         if (!cancelled) {
-          setData(res);
+          setLoaded({ rows: res, query: { sort, search, filters } });
           setPageInput(String(res.page));
         }
       })
@@ -205,6 +251,74 @@ export const DataGrid: React.FC<DataGridProps> = ({
 
   const columnMetaMap = new Map(tableInfo.columns.map((c) => [c.name, c]));
   const opNeedsValue = FILTER_OPS.find((o) => o.value === newFilterOp)?.needsValue ?? true;
+
+  const getActiveCell = () => {
+    if (!data || selectedCell?.table !== tableInfo.name) return null;
+    const rowIndex = selectedCell.rowOffset - (data.page - 1) * data.pageSize;
+    const colIndex = data.columns.indexOf(selectedCell.column);
+    return data.rows[rowIndex] && colIndex >= 0 ? { rowIndex, colIndex } : null;
+  };
+  const activeCell = getActiveCell();
+
+  // Use the query that loaded these rows, a newer one can still be in flight
+  const getGridRow = ({ rows, query }: NonNullable<typeof loaded>, rowIndex: number): GridRow => ({
+    columns: rows.columns,
+    values: rows.rows[rowIndex],
+    request: {
+      source: 'table',
+      table: tableInfo.name,
+      rowOffset: (rows.page - 1) * rows.pageSize + rowIndex,
+      ...query
+    }
+  });
+
+  const selectCell = (rowIndex: number, colIndex: number) => {
+    if (!current) return;
+    const row = getGridRow(current, rowIndex);
+    const column = row.columns[colIndex];
+    onInspectCell({
+      column,
+      preview: row.values[colIndex],
+      fkJump: getForeignKeyJump(tableInfo.foreignKeys, row.columns, row.values, column),
+      row
+    });
+    requestAnimationFrame(() => {
+      gridScrollRef.current
+        ?.querySelector(`[data-cell="${rowIndex}:${colIndex}"]`)
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  };
+
+  const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!current || !data || data.rows.length === 0) return;
+
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+      const hasTextSelection = Boolean(window.getSelection()?.toString());
+      if (!activeCell || (hasTextSelection && !e.shiftKey)) return;
+      e.preventDefault();
+      // VS Code forwards webview keys, and Cmd/Ctrl+Shift+C opens an external terminal there
+      e.stopPropagation();
+      const row = getGridRow(current, activeCell.rowIndex);
+      const copying = e.shiftKey ? copyRow(row, 'json') : copyCell(row, activeCell.colIndex);
+      copying.catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      return;
+    }
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const delta = ARROW_DELTAS[e.key];
+    if (!delta) return;
+
+    e.preventDefault();
+    if (!activeCell) {
+      selectCell(0, 0);
+      return;
+    }
+    const clamp = (n: number, max: number) => Math.max(0, Math.min(max, n));
+    selectCell(
+      clamp(activeCell.rowIndex + delta[0], data.rows.length - 1),
+      clamp(activeCell.colIndex + delta[1], data.columns.length - 1)
+    );
+  };
 
   const commitPageInput = () => {
     const parsed = parseInt(pageInput, 10);
@@ -294,6 +408,23 @@ export const DataGrid: React.FC<DataGridProps> = ({
               >
                 <IconRefresh />
               </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  onOpenInSql(
+                    buildSelectSql(
+                      tableInfo.name,
+                      tableInfo.columns.map((c) => c.name),
+                      { search, filters, sort }
+                    )
+                  )
+                }
+                title="Open this table with its current search, filters and sort in the SQL editor"
+              >
+                <IconCode />
+                <span>Open in SQL</span>
+              </button>
               <ExportMenu onExport={handleExport} disabled={loading || !data} />
             </div>
           </div>
@@ -376,7 +507,12 @@ export const DataGrid: React.FC<DataGridProps> = ({
 
           {error && <div className="banner banner-error">{error}</div>}
 
-          <div className="grid-scroll">
+          <div
+            className="grid-scroll"
+            ref={gridScrollRef}
+            tabIndex={0}
+            onKeyDown={handleGridKeyDown}
+          >
             {loading && !data ? (
               <div className="empty-state">
                 <div className="spinner" />
@@ -444,31 +580,41 @@ export const DataGrid: React.FC<DataGridProps> = ({
                         <td className="row-num">{rowOffset + 1}</td>
                         {row.map((cell, cIdx) => {
                           const col = data.columns[cIdx];
-                          const key = `table:${tableInfo.name}:${rowOffset}:${cIdx}`;
-                          const isSelected = selectedCellKey === key;
+                          const isSelected =
+                            activeCell?.rowIndex === rIdx && activeCell.colIndex === cIdx;
                           const w = colWidths[col];
+                          const jump = getForeignKeyJump(tableInfo.foreignKeys, data.columns, row, col);
                           return (
                             <td
                               key={cIdx}
+                              data-cell={`${rIdx}:${cIdx}`}
                               className={`${typeof cell === 'number' ? 'cell-num' : ''} ${
                                 isSelected ? 'cell-selected' : ''
                               }`}
                               style={w ? { maxWidth: w } : undefined}
-                              onClick={() =>
-                                onInspectCell({
-                                  table: tableInfo.name,
-                                  column: col,
-                                  rowOffset,
-                                  rowIndex: rIdx,
-                                  colIndex: cIdx,
-                                  preview: cell,
-                                  sort,
-                                  search,
-                                  filters
-                                })
-                              }
+                              onClick={() => {
+                                gridScrollRef.current?.focus({ preventScroll: true });
+                                selectCell(rIdx, cIdx);
+                              }}
                             >
-                              {renderCell(cell)}
+                              {jump ? (
+                                <span className="cell-content-wrap">
+                                  <span className="cell-value-span">{renderCell(cell)}</span>
+                                  <button
+                                    type="button"
+                                    className="fk-jump-btn"
+                                    title={`Jump to ${describeForeignKeyJump(jump)}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onJumpToForeignKey(jump);
+                                    }}
+                                  >
+                                    →
+                                  </button>
+                                </span>
+                              ) : (
+                                renderCell(cell)
+                              )}
                             </td>
                           );
                         })}

@@ -1,4 +1,4 @@
-import type { CellValue, FilterRule } from './types';
+import type { CellValue, FilterRule, SortSpec } from './types';
 
 export function escapeIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
@@ -328,7 +328,7 @@ export function buildWhereClause(
           params.push(`%${escapeLikePattern(rule.value)}%`);
           break;
         case 'equals': {
-          const parsed = maybeNumber(rule.value);
+          const parsed = canonicalNumber(rule.value);
           if (parsed !== null) {
             clauses.push(`(${ident} = ? OR CAST(${ident} AS TEXT) = ?)`);
             params.push(parsed, rule.value);
@@ -339,7 +339,7 @@ export function buildWhereClause(
           break;
         }
         case 'not_equals': {
-          const parsed = maybeNumber(rule.value);
+          const parsed = canonicalNumber(rule.value);
           if (parsed !== null) {
             clauses.push(`(${ident} IS NULL OR (${ident} != ? AND CAST(${ident} AS TEXT) != ?))`);
             params.push(parsed, rule.value);
@@ -370,8 +370,38 @@ export function buildWhereClause(
   };
 }
 
+/** Builds a runnable SELECT with the same rows as the grid, with values inlined. */
+export function buildSelectSql(
+  table: string,
+  validColumns: string[],
+  options: { search?: string; filters?: FilterRule[]; sort?: SortSpec | null } = {}
+): string {
+  const where = buildWhereClause(validColumns, options.search, options.filters);
+  let next = 0;
+  // Skip quoted identifiers and strings, they can contain "?"
+  const whereSql = where.sql.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\?/g, (token) => {
+    if (token !== '?') return token;
+    const value = where.params[next++];
+    return typeof value === 'number' ? String(value) : `'${value.replace(/'/g, "''")}'`;
+  });
+
+  const lines = ['SELECT *', `FROM ${escapeIdent(table)}`];
+  if (whereSql) lines.push(whereSql);
+  if (options.sort && validColumns.includes(options.sort.column)) {
+    lines.push(`ORDER BY ${escapeIdent(options.sort.column)} ${options.sort.direction.toUpperCase()}`);
+  }
+  lines.push('LIMIT 100;');
+  return lines.join('\n');
+}
+
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Text like '001' is not the number 1, so equality must not match both. */
+function canonicalNumber(value: string): number | null {
+  const num = maybeNumber(value);
+  return num !== null && String(num) === value.trim() ? num : null;
 }
 
 function maybeNumber(value: string): number | null {

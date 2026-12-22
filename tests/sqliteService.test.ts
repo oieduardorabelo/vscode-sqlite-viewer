@@ -2,7 +2,9 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import initSqlJs from 'sql.js';
 import { SqliteService } from '../src/db/sqliteService';
-import { isBlobCell, isTruncatedTextCell } from '../src/db/types';
+import { getForeignKeyJump } from '../src/db/foreignKeys';
+import { buildSelectSql } from '../src/db/sqlUtils';
+import { isBlobCell, isTruncatedTextCell, type CellValue } from '../src/db/types';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAK0lEQVR4nGNg+M8ABYwMDAwMjIyMjAwMDIyMjIyMDAYGDAYGDAYGAwAAAP//AwBGqQERAAAAAElFTkSuQmCC',
@@ -215,5 +217,73 @@ describe('SqliteService integration', () => {
     );
     assert.equal(json.length, 2);
     assert.equal(json[0].title, 'Alpha Notes');
+  });
+
+  it('resolves FK targets with implicit columns, other casing, composite keys, and missing parents', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`
+      CREATE TABLE Region (country TEXT, code TEXT, PRIMARY KEY (country, code));
+      CREATE TABLE users (id INTEGER PRIMARY KEY);
+      CREATE TABLE orders (
+        user_id INTEGER REFERENCES USERS,
+        country TEXT,
+        code TEXT,
+        ghost_id INTEGER REFERENCES ghosts(id),
+        FOREIGN KEY (country, code) REFERENCES region
+      );
+      INSERT INTO Region VALUES ('NZ', 'A'), ('NZ', 'B'), ('BR', 'A');
+    `);
+    const bytes = db.export();
+    db.close();
+    const svc = new SqliteService();
+    await svc.open(bytes, { fileName: 'fk.sqlite', fileSizeBytes: bytes.byteLength });
+    const { foreignKeys } = svc.getSchema().tables.find((t) => t.name === 'orders')!;
+    const columns = ['user_id', 'country', 'code', 'ghost_id'];
+    const jump = (column: string, row = [7, 'NZ', 'B', 1] as CellValue[]) =>
+      getForeignKeyJump(foreignKeys, columns, row, column);
+
+    assert.deepEqual(jump('user_id'), { table: 'users', match: [{ column: 'id', value: '7' }] });
+    const region = jump('code')!;
+    assert.equal(region.table, 'Region');
+    const rows = svc.getRows({
+      table: region.table,
+      page: 1,
+      pageSize: 10,
+      filters: region.match.map((m) => ({ id: m.column, op: 'equals', ...m }))
+    });
+    assert.deepEqual(rows.rows, [['NZ', 'B']]);
+    assert.equal(jump('code', [7, null, 'B', 1]), null);
+    assert.equal(jump('ghost_id'), null);
+    svc.dispose();
+  });
+
+  it('builds runnable SQL that returns the same rows as the grid', () => {
+    const options = {
+      search: 'a',
+      filters: [{ id: '1', column: 'pages', op: 'gte' as const, value: '200' }],
+      sort: { column: 'title', direction: 'desc' as const }
+    };
+    const columns = service.getSchema().tables.find((t) => t.name === 'books')!.columns;
+    const sql = buildSelectSql('books', columns.map((c) => c.name), options);
+    const grid = service.getRows({ table: 'books', page: 1, pageSize: 100, ...options });
+    assert.ok(grid.rows.length > 0);
+    assert.deepEqual(service.executeQuery(sql, 100).rows, grid.rows);
+  });
+
+  it('matches zero-padded text keys exactly and still matches numbers', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(`CREATE TABLE t (k TEXT, n INTEGER); INSERT INTO t VALUES ('001', 1), ('1', 2);`);
+    const bytes = db.export();
+    db.close();
+    const svc = new SqliteService();
+    await svc.open(bytes, { fileName: 't.sqlite', fileSizeBytes: bytes.byteLength });
+    const find = (column: string, value: string) =>
+      svc.getRows({ table: 't', page: 1, pageSize: 10, filters: [{ id: 'f', column, op: 'equals', value }] }).rows;
+    assert.deepEqual(find('k', '001'), [['001', 1]]);
+    assert.deepEqual(find('k', '1'), [['1', 2]]);
+    assert.deepEqual(find('n', '02'), [['1', 2]]);
+    svc.dispose();
   });
 });

@@ -43,6 +43,7 @@ export interface ForeignKeyInfo {
   fromColumn: string;
   toTable: string;
   toColumn: string;
+  targetExists: boolean;
   onUpdate: string;
   onDelete: string;
 }

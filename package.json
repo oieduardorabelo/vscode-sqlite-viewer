@@ -2,9 +2,18 @@
   "name": "vscode-sqlite-viewer",
   "displayName": "SQLite Viewer",
   "description": "Fast, read-only SQLite database visualizer with data grid, cell inspector, SQL query editor, interactive ER diagram, charts, and CSV/JSON export.",
-  "version": "0.1.0",
-  "publisher": "local-dev",
+  "version": "0.2.0",
+  "publisher": "oieduardorabelo",
   "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/oieduardorabelo/vscode-sqlite-viewer.git"
+  },
+  "homepage": "https://github.com/oieduardorabelo/vscode-sqlite-viewer#readme",
+  "bugs": {
+    "url": "https://github.com/oieduardorabelo/vscode-sqlite-viewer/issues"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },

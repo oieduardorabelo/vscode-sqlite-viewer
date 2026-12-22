@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type {
   QueryHistoryEntry,
   QueryResponse,
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<ActiveView>('data');
   const [selectedObject, setSelectedObject] = useState<string | null>(null);
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
+  const [fkJump, setFkJump] = useState<(ForeignKeyJump & { token: number }) | null>(null);
 
   const [sql, setSql] = useState('');
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
@@ -93,11 +95,42 @@ export const App: React.FC = () => {
 
   const handleSelectObject = (name: string) => {
     setSelectedObject(name);
+    setFkJump(null);
     setInspectedCell(null);
     if (activeView === 'er') {
       setActiveView('data');
     }
   };
+
+  const handleJumpToForeignKey = (jump: ForeignKeyJump) => {
+    setSelectedObject(jump.table);
+    setFkJump({ ...jump, token: Date.now() });
+    setInspectedCell(null);
+    setActiveView('data');
+  };
+
+  const handleOpenInSql = (nextSql: string) => {
+    setSql(nextSql);
+    setInspectedCell(null);
+    setActiveView('sql');
+  };
+
+  // DataGrid unmounts on other views, so a used jump must not apply again on return
+  useEffect(() => {
+    if (activeView !== 'data') setFkJump(null);
+  }, [activeView]);
+
+  const closeInspector = useCallback(() => setInspectedCell(null), []);
+
+  const inspectorOpen = inspectedCell !== null;
+  useEffect(() => {
+    if (!inspectorOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeInspector();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectorOpen, closeInspector]);
 
   const handleHistoryChange = (next: QueryHistoryEntry[]) => {
     setHistory(next);
@@ -248,24 +281,24 @@ export const App: React.FC = () => {
                   tableInfo={selectedTableInfo}
                   defaultPageSize={config.defaultPageSize}
                   reloadToken={reloadToken}
+                  fkJump={fkJump?.table === selectedTableInfo.name ? fkJump : null}
                   onSelectObject={handleSelectObject}
-                  selectedCellKey={inspectedCell?.key ?? null}
+                  onJumpToForeignKey={handleJumpToForeignKey}
+                  onOpenInSql={handleOpenInSql}
+                  onCloseInspector={closeInspector}
+                  selectedCell={
+                    inspectedCell?.request.source === 'table' ? inspectedCell.request : null
+                  }
                   onInspectCell={(sel) => {
-                    const key = `table:${sel.table}:${sel.rowOffset}:${sel.colIndex}`;
+                    const { table, rowOffset } = sel.row.request;
                     setInspectedCell({
-                      key,
+                      key: `table:${table}:${rowOffset}:${sel.column}`,
                       column: sel.column,
-                      rowLabel: `${sel.table} · Row #${sel.rowOffset + 1}`,
+                      rowLabel: `${table} · Row #${rowOffset + 1}`,
                       preview: sel.preview,
-                      request: {
-                        source: 'table',
-                        table: sel.table,
-                        column: sel.column,
-                        rowOffset: sel.rowOffset,
-                        sort: sel.sort,
-                        search: sel.search,
-                        filters: sel.filters
-                      }
+                      fkJump: sel.fkJump,
+                      row: sel.row,
+                      request: { ...sel.row.request, column: sel.column }
                     });
                   }}
                 />
@@ -314,10 +347,7 @@ export const App: React.FC = () => {
               <ErDiagram
                 schema={schema}
                 selectedObject={selectedObject}
-                onJumpToTable={(name) => {
-                  setSelectedObject(name);
-                  setActiveView('data');
-                }}
+                onJumpToTable={handleSelectObject}
               />
             )}
 
@@ -331,7 +361,12 @@ export const App: React.FC = () => {
             )}
 
             {inspectedCell && (activeView === 'data' || activeView === 'sql') && (
-              <CellInspector cell={inspectedCell} onClose={() => setInspectedCell(null)} />
+              <CellInspector
+                cell={inspectedCell}
+                onClose={closeInspector}
+                onJumpToForeignKey={handleJumpToForeignKey}
+                onOpenInSql={handleOpenInSql}
+              />
             )}
           </div>
         </main>

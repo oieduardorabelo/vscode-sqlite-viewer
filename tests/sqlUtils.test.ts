@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSelectSql,
   buildWhereClause,
   detectMimeFromBytes,
   escapeIdent,
@@ -113,5 +114,17 @@ describe('sqlUtils', () => {
 
   it('sanitizes export filenames', () => {
     assert.equal(safeFileName('my table/2026:v1'), 'my_table_2026_v1');
+  });
+
+  it('inlines values into SELECT without touching "?" in identifiers or values', () => {
+    assert.equal(
+      buildSelectSql('t?', ['ok?', 'n'], {
+        filters: [
+          { id: '1', column: 'ok?', op: 'equals', value: "it's ?" },
+          { id: '2', column: 'n', op: 'gt', value: '5' }
+        ]
+      }),
+      `SELECT *\nFROM "t?"\nWHERE "ok?" = 'it''s ?' AND "n" > 5\nLIMIT 100;`
+    );
   });
 });

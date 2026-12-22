@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { describeForeignKeyJump, type ForeignKeyJump } from '@shared/db/foreignKeys';
+import { buildSelectSql } from '@shared/db/sqlUtils';
 import type { CellDetailRequest, CellDetailResponse, CellValue } from '@shared/db/types';
 import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 import {
@@ -7,8 +9,9 @@ import {
   looksLikeUrl,
   tryPrettyJson
 } from '../utils/format';
+import { copyRow, type GridRow, type RowCopyFormat } from '../utils/copyRow';
 import { host } from '../vscode';
-import { IconCopy, IconX } from './Icons';
+import { IconCode, IconCopy, IconX } from './Icons';
 
 export interface InspectedCell {
   key: string;
@@ -16,11 +19,15 @@ export interface InspectedCell {
   rowLabel: string;
   preview: CellValue;
   request: CellDetailRequest;
+  fkJump?: ForeignKeyJump | null;
+  row?: GridRow;
 }
 
 interface CellInspectorProps {
   cell: InspectedCell;
   onClose: () => void;
+  onJumpToForeignKey: (jump: ForeignKeyJump) => void;
+  onOpenInSql: (sql: string) => void;
 }
 
 function maybeEpochDate(num: number): string | null {
@@ -36,7 +43,12 @@ function maybeEpochDate(num: number): string | null {
   return null;
 }
 
-export const CellInspector: React.FC<CellInspectorProps> = ({ cell, onClose }) => {
+export const CellInspector: React.FC<CellInspectorProps> = ({
+  cell,
+  onClose,
+  onJumpToForeignKey,
+  onOpenInSql
+}) => {
   const needsFetch = isBlobCell(cell.preview) || isTruncatedTextCell(cell.preview);
   const [detail, setDetail] = useState<CellDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -83,6 +95,29 @@ export const CellInspector: React.FC<CellInspectorProps> = ({ cell, onClose }) =
     };
   }, [cell.key]);
 
+  const { fkJump, row, preview } = cell;
+
+  const handleCopyRow = (format: RowCopyFormat) => {
+    if (!row) return;
+    copyRow(row, format).catch((err: unknown) =>
+      setError(err instanceof Error ? err.message : String(err))
+    );
+  };
+
+  const canQueryValue = preview === null || typeof preview !== 'object';
+  const openValueInSql = () => {
+    if (!row || !canQueryValue) return;
+    onOpenInSql(
+      buildSelectSql(row.request.table, row.columns, {
+        filters: [
+          preview === null
+            ? { id: 'cell', column: cell.column, op: 'is_null', value: '' }
+            : { id: 'cell', column: cell.column, op: 'equals', value: String(preview) }
+        ]
+      })
+    );
+  };
+
   const copyValue = () => {
     if (!detail) return;
     if (detail.kind === 'null') host.copyText('NULL', 'NULL');
@@ -115,6 +150,33 @@ export const CellInspector: React.FC<CellInspectorProps> = ({ cell, onClose }) =
       </div>
 
       <div className="inspector-body">
+        {fkJump && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            style={{ alignSelf: 'flex-start' }}
+            onClick={() => onJumpToForeignKey(fkJump)}
+          >
+            Jump to {describeForeignKeyJump(fkJump)} →
+          </button>
+        )}
+
+        {row && (
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-sm" onClick={() => handleCopyRow('json')}>
+              <IconCopy size={11} /> Copy row JSON
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => handleCopyRow('markdown')}>
+              <IconCopy size={11} /> Copy row MD
+            </button>
+            {canQueryValue && (
+              <button type="button" className="btn btn-sm" onClick={openValueInSql}>
+                <IconCode size={11} /> Query this value
+              </button>
+            )}
+          </div>
+        )}
+
         {loading && (
           <div className="empty-state" style={{ padding: 20 }}>
             <div className="spinner" />
