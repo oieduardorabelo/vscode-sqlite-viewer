@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.0
+
 - **Keyboard:** everything works without a mouse. New in the grid: `Home`, `End`, `Page Up`, `Page Down`, and `Enter` to follow a foreign key. Query results, the ER diagram, and the export menu now have keys too.
 - **Screen readers:** all controls, grids, charts, and diagram tables have names, and the focus is always visible.
 - **ER diagram:** your layout is saved for each file, with the **Compact** and **Show views** choices.
