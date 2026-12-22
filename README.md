@@ -101,11 +101,12 @@ Press **F5** in VS Code to launch an Extension Development Host pre-opened with 
 ### Release
 
 ```bash
+# First add the new version to CHANGELOG.md and commit it
 npm version patch          # bumps package.json, commits, and creates the tag
 git push --follow-tags     # the tag starts the Publish workflow
 ```
 
-The workflow runs all checks, then publishes to the VS Code Marketplace with Trusted Publishing (no stored token).
+The workflow runs all checks, then publishes to the VS Code Marketplace with Trusted Publishing (no stored token), and creates a GitHub release with the `.vsix`.
 
 ## Project Docs
 
