@@ -1,0 +1,341 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import type {
+  QueryHistoryEntry,
+  QueryResponse,
+  SchemaSnapshot,
+  ViewerConfig
+} from '@shared/db/types';
+import { CellInspector, type InspectedCell } from './components/CellInspector';
+import { DataGrid } from './components/DataGrid';
+import { ErDiagram } from './components/ErDiagram';
+import {
+  IconAlert,
+  IconChart,
+  IconCode,
+  IconDatabase,
+  IconDiagram,
+  IconPanelLeft,
+  IconRefresh,
+  IconTable
+} from './components/Icons';
+import { QueryEditor } from './components/QueryEditor';
+import { Sidebar } from './components/Sidebar';
+import { StatsPanel } from './components/StatsPanel';
+import { formatBytes } from './utils/format';
+import { host } from './vscode';
+
+type ActiveView = 'data' | 'sql' | 'er' | 'stats';
+
+export const App: React.FC = () => {
+  const [schema, setSchema] = useState<SchemaSnapshot | null>(null);
+  const [config, setConfig] = useState<ViewerConfig>({
+    defaultPageSize: 100,
+    maxQueryRows: 5000
+  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [fileChanged, setFileChanged] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [activeView, setActiveView] = useState<ActiveView>('data');
+  const [selectedObject, setSelectedObject] = useState<string | null>(null);
+  const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
+
+  const [sql, setSql] = useState('');
+  const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
+  const [lastQueryResult, setLastQueryResult] = useState<QueryResponse | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = host.subscribe((msg) => {
+      if (msg.type === 'init') {
+        setSchema(msg.schema);
+        setConfig(msg.config);
+        setHistory(msg.queryHistory);
+        setLoadError(null);
+        setFileChanged(false);
+        setReloadToken((t) => t + 1);
+
+        const allNames = [
+          ...msg.schema.tables.map((t) => t.name),
+          ...msg.schema.views.map((v) => v.name)
+        ];
+        setSelectedObject((prev) => {
+          if (prev && allNames.includes(prev)) return prev;
+          return allNames[0] ?? null;
+        });
+
+        setSql((prev) => {
+          if (prev.trim()) return prev;
+          const first = msg.schema.tables[0]?.name ?? msg.schema.views[0]?.name;
+          return first
+            ? `SELECT *\nFROM "${first}"\nLIMIT 100;`
+            : `SELECT type, name, tbl_name\nFROM sqlite_master\nWHERE name NOT LIKE 'sqlite_%';`;
+        });
+      } else if (msg.type === 'fileChanged') {
+        setFileChanged(true);
+      } else if (msg.type === 'loadError') {
+        setLoadError(msg.message);
+      }
+    });
+
+    host.ready();
+    return unsubscribe;
+  }, []);
+
+  const selectedTableInfo = useMemo(() => {
+    if (!schema || !selectedObject) return null;
+    return (
+      schema.tables.find((t) => t.name === selectedObject) ??
+      schema.views.find((v) => v.name === selectedObject) ??
+      null
+    );
+  }, [schema, selectedObject]);
+
+  const handleSelectObject = (name: string) => {
+    setSelectedObject(name);
+    setInspectedCell(null);
+    if (activeView === 'er') {
+      setActiveView('data');
+    }
+  };
+
+  const handleHistoryChange = (next: QueryHistoryEntry[]) => {
+    setHistory(next);
+    host.saveQueryHistory(next);
+  };
+
+  if (loadError) {
+    return (
+      <div className="app-shell">
+        <div className="empty-state">
+          <IconAlert size={28} />
+          <h3>Could not open SQLite database</h3>
+          <p>{loadError}</p>
+          <button type="button" className="btn btn-primary" onClick={() => host.reload()}>
+            <IconRefresh /> Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!schema) {
+    return (
+      <div className="app-shell">
+        <div className="empty-state">
+          <div className="spinner" />
+          <h3>Opening database…</h3>
+          <p>Loading SQLite WebAssembly engine and reading schema.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const meta = schema.metadata;
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost"
+            onClick={() => setSidebarOpen((v) => !v)}
+            title={sidebarOpen ? 'Hide schema sidebar' : 'Show schema sidebar'}
+          >
+            <IconPanelLeft />
+          </button>
+          <div className="db-title" title={meta.fileName}>
+            <span className="db-title-icon">
+              <IconDatabase />
+            </span>
+            <span>{meta.fileName}</span>
+          </div>
+          <span className="pill pill-readonly">Read-Only</span>
+          <span className="pill pill-muted">{formatBytes(meta.fileSizeBytes)}</span>
+        </div>
+
+        <nav className="nav-tabs" aria-label="Workspace view">
+          <button
+            type="button"
+            className={`nav-tab ${activeView === 'data' ? 'active' : ''}`}
+            onClick={() => setActiveView('data')}
+          >
+            <IconTable />
+            <span>Data</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeView === 'sql' ? 'active' : ''}`}
+            onClick={() => setActiveView('sql')}
+          >
+            <IconCode />
+            <span>SQL</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeView === 'er' ? 'active' : ''}`}
+            onClick={() => {
+              setInspectedCell(null);
+              setActiveView('er');
+            }}
+          >
+            <IconDiagram />
+            <span>ER Diagram</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${activeView === 'stats' ? 'active' : ''}`}
+            onClick={() => {
+              setInspectedCell(null);
+              setActiveView('stats');
+            }}
+          >
+            <IconChart />
+            <span>Stats &amp; Charts</span>
+          </button>
+        </nav>
+
+        <div className="topbar-right">
+          <span className="meta-text">
+            {meta.tableCount} tables{meta.viewCount > 0 ? ` · ${meta.viewCount} views` : ''}
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => host.reload()}
+            title="Reload database from disk"
+          >
+            <IconRefresh size={12} />
+            <span>Reload</span>
+          </button>
+        </div>
+      </header>
+
+      {meta.hasWalFile && (
+        <div className="banner banner-warning">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <IconAlert />
+            A companion WAL file ({formatBytes(meta.walSizeBytes)}) was detected. The WASM viewer
+            reads the main database file snapshot, so uncheckpointed writes may not appear yet.
+          </span>
+        </div>
+      )}
+
+      {fileChanged && (
+        <div className="banner banner-info">
+          <span>This database file changed on disk.</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => host.reload()}>
+            <IconRefresh size={12} /> Reload snapshot
+          </button>
+        </div>
+      )}
+
+      <div className="workspace">
+        {sidebarOpen && (
+          <Sidebar
+            schema={schema}
+            selectedObject={selectedObject}
+            onSelectObject={handleSelectObject}
+          />
+        )}
+
+        <main className="main-pane">
+          <div className="split-content">
+            {activeView === 'data' && (
+              selectedTableInfo ? (
+                <DataGrid
+                  tableInfo={selectedTableInfo}
+                  defaultPageSize={config.defaultPageSize}
+                  reloadToken={reloadToken}
+                  onSelectObject={handleSelectObject}
+                  selectedCellKey={inspectedCell?.key ?? null}
+                  onInspectCell={(sel) => {
+                    const key = `table:${sel.table}:${sel.rowOffset}:${sel.colIndex}`;
+                    setInspectedCell({
+                      key,
+                      column: sel.column,
+                      rowLabel: `${sel.table} · Row #${sel.rowOffset + 1}`,
+                      preview: sel.preview,
+                      request: {
+                        source: 'table',
+                        table: sel.table,
+                        column: sel.column,
+                        rowOffset: sel.rowOffset,
+                        sort: sel.sort,
+                        search: sel.search,
+                        filters: sel.filters
+                      }
+                    });
+                  }}
+                />
+              ) : (
+                <div className="empty-state">
+                  <IconDatabase size={28} />
+                  <h3>Select a table or view</h3>
+                  <p>
+                    Choose an object from the schema sidebar, or open the SQL editor to run custom
+                    read-only queries.
+                  </p>
+                </div>
+              )
+            )}
+
+            {activeView === 'sql' && (
+              <QueryEditor
+                schema={schema}
+                selectedObject={selectedObject}
+                sql={sql}
+                onSqlChange={setSql}
+                history={history}
+                onHistoryChange={handleHistoryChange}
+                maxQueryRows={config.maxQueryRows}
+                onResultChange={setLastQueryResult}
+                selectedCellKey={inspectedCell?.key ?? null}
+                onInspectCell={(sel) => {
+                  const key = `query:${sel.rowIndex}:${sel.columnIndex}`;
+                  setInspectedCell({
+                    key,
+                    column: sel.column,
+                    rowLabel: `Query Result · Row #${sel.rowIndex + 1}`,
+                    preview: sel.preview,
+                    request: {
+                      source: 'query',
+                      sql: sel.sql,
+                      columnIndex: sel.columnIndex,
+                      rowIndex: sel.rowIndex
+                    }
+                  });
+                }}
+              />
+            )}
+
+            {activeView === 'er' && (
+              <ErDiagram
+                schema={schema}
+                selectedObject={selectedObject}
+                onJumpToTable={(name) => {
+                  setSelectedObject(name);
+                  setActiveView('data');
+                }}
+              />
+            )}
+
+            {activeView === 'stats' && (
+              <StatsPanel
+                schema={schema}
+                selectedObject={selectedObject}
+                lastQueryResult={lastQueryResult}
+                reloadToken={reloadToken}
+              />
+            )}
+
+            {inspectedCell && (activeView === 'data' || activeView === 'sql') && (
+              <CellInspector cell={inspectedCell} onClose={() => setInspectedCell(null)} />
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+};

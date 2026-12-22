@@ -1,0 +1,622 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SchemaSnapshot } from '@shared/db/types';
+import { formatNumber, shortType } from '../utils/format';
+import {
+  computeErLayout,
+  ER_HEADER_HEIGHT,
+  ER_ROW_HEIGHT,
+  getTableCardHeight,
+  type NodePosition
+} from '../utils/layout';
+import { host } from '../vscode';
+import { IconDownload, IconRefresh, IconSearch } from './Icons';
+
+interface ErDiagramProps {
+  schema: SchemaSnapshot;
+  selectedObject: string | null;
+  onJumpToTable: (name: string) => void;
+}
+
+interface Viewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export const ErDiagram: React.FC<ErDiagramProps> = ({
+  schema,
+  selectedObject,
+  onJumpToTable
+}) => {
+  const [compact, setCompact] = useState(false);
+  const [showViews, setShowViews] = useState(false);
+  const [highlightQuery, setHighlightQuery] = useState('');
+  const [hoveredTable, setHoveredTable] = useState<string | null>(null);
+  const [positions, setPositions] = useState<Record<string, NodePosition>>({});
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
+  const [isPanning, setIsPanning] = useState(false);
+
+  const svgRef = useRef<SVGSVGElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<
+    | { mode: 'pan'; startX: number; startY: number; origX: number; origY: number }
+    | { mode: 'node'; name: string; startX: number; startY: number; origX: number; origY: number }
+    | null
+  >(null);
+
+  const nodes = useMemo(
+    () => (showViews ? [...schema.tables, ...schema.views] : schema.tables),
+    [schema.tables, schema.views, showViews]
+  );
+
+  const edges = useMemo(() => {
+    const names = new Set(nodes.map((n) => n.name));
+    const list: {
+      key: string;
+      fromTable: string;
+      fromColumn: string;
+      toTable: string;
+      toColumn: string;
+    }[] = [];
+    for (const t of nodes) {
+      for (const fk of t.foreignKeys) {
+        if (names.has(fk.toTable)) {
+          list.push({
+            key: `${t.name}.${fk.fromColumn}->${fk.toTable}.${fk.toColumn}`,
+            fromTable: t.name,
+            fromColumn: fk.fromColumn,
+            toTable: fk.toTable,
+            toColumn: fk.toColumn
+          });
+        }
+      }
+    }
+    return list;
+  }, [nodes]);
+
+  const fitToScreen = useCallback((posMap: Record<string, NodePosition>) => {
+    const entries = Object.values(posMap);
+    const wrap = wrapRef.current;
+    if (!entries.length || !wrap) {
+      setViewport({ x: 0, y: 0, zoom: 1 });
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of entries) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + p.width);
+      maxY = Math.max(maxY, p.y + p.height);
+    }
+    const pad = 40;
+    const contentW = maxX - minX + pad * 2;
+    const contentH = maxY - minY + pad * 2;
+    const rect = wrap.getBoundingClientRect();
+    const zoom = Math.max(0.2, Math.min(1.25, Math.min(rect.width / contentW, rect.height / contentH)));
+    const x = (rect.width - (maxX - minX) * zoom) / 2 - minX * zoom;
+    const y = (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom;
+    setViewport({ x, y, zoom });
+  }, []);
+
+  const resetLayout = useCallback(
+    (compactMode = compact) => {
+      const next = computeErLayout(nodes, compactMode);
+      setPositions(next);
+      requestAnimationFrame(() => fitToScreen(next));
+    },
+    [nodes, compact, fitToScreen]
+  );
+
+  // Initialize / recompute layout when table set changes
+  useEffect(() => {
+    const next = computeErLayout(nodes, compact);
+    setPositions(next);
+    const t = setTimeout(() => fitToScreen(next), 30);
+    return () => clearTimeout(t);
+  }, [nodes.length, showViews, schema.metadata.fileName]);
+
+  // Adjust node heights when compact mode toggles
+  useEffect(() => {
+    setPositions((prev) => {
+      const next: Record<string, NodePosition> = {};
+      for (const n of nodes) {
+        const cur = prev[n.name];
+        if (cur) {
+          next[n.name] = { ...cur, height: getTableCardHeight(n, compact) };
+        }
+      }
+      return Object.keys(next).length === nodes.length ? next : computeErLayout(nodes, compact);
+    });
+  }, [compact]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (drag.mode === 'pan') {
+        setViewport((v) => ({
+          ...v,
+          x: drag.origX + (e.clientX - drag.startX),
+          y: drag.origY + (e.clientY - drag.startY)
+        }));
+      } else {
+        const dx = (e.clientX - drag.startX) / viewport.zoom;
+        const dy = (e.clientY - drag.startY) / viewport.zoom;
+        setPositions((prev) => {
+          const cur = prev[drag.name];
+          if (!cur) return prev;
+          return {
+            ...prev,
+            [drag.name]: { ...cur, x: drag.origX + dx, y: drag.origY + dy }
+          };
+        });
+      }
+    };
+    const onUp = () => {
+      dragRef.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [viewport.zoom]);
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const delta = e.deltaY < 0 ? 1.1 : 0.91;
+
+    setViewport((prev) => {
+      const nextZoom = Math.max(0.18, Math.min(2.5, prev.zoom * delta));
+      const worldX = (mx - prev.x) / prev.zoom;
+      const worldY = (my - prev.y) / prev.zoom;
+      return {
+        zoom: nextZoom,
+        x: mx - worldX * nextZoom,
+        y: my - worldY * nextZoom
+      };
+    });
+  };
+
+  const handleExportSvg = async () => {
+    const entries = Object.values(positions);
+    if (!entries.length || !svgRef.current) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of entries) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + p.width);
+      maxY = Math.max(maxY, p.y + p.height);
+    }
+    const pad = 40;
+    const w = Math.ceil(maxX - minX + pad * 2);
+    const h = Math.ceil(maxY - minY + pad * 2);
+    const clone = svgRef.current.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('width', String(w));
+    clone.setAttribute('height', String(h));
+    clone.setAttribute('viewBox', `${minX - pad} ${minY - pad} ${w} ${h}`);
+    const g = clone.querySelector('g[data-viewport]');
+    if (g) g.removeAttribute('transform');
+
+    // Add solid dark background for standalone viewing
+    const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    bg.setAttribute('x', String(minX - pad));
+    bg.setAttribute('y', String(minY - pad));
+    bg.setAttribute('width', String(w));
+    bg.setAttribute('height', String(h));
+    bg.setAttribute('fill', '#181a1f');
+    clone.insertBefore(bg, clone.firstChild);
+
+    await host.exportSvg(`${schema.metadata.fileName.replace(/\.[^.]+$/, '')}_er`, clone.outerHTML);
+  };
+
+  const activeFocus = hoveredTable;
+  const searchLower = highlightQuery.trim().toLowerCase();
+
+  const relatedTables = useMemo(() => {
+    if (!activeFocus) return null;
+    const set = new Set<string>([activeFocus]);
+    for (const e of edges) {
+      if (e.fromTable === activeFocus) set.add(e.toTable);
+      if (e.toTable === activeFocus) set.add(e.fromTable);
+    }
+    return set;
+  }, [activeFocus, edges]);
+
+  const getColAnchorY = (tableName: string, colName: string): number => {
+    const pos = positions[tableName];
+    const table = nodes.find((n) => n.name === tableName);
+    if (!pos) return 0;
+    if (compact || !table) return pos.y + pos.height / 2;
+    const idx = table.columns.findIndex((c) => c.name === colName);
+    if (idx < 0) return pos.y + ER_HEADER_HEIGHT / 2;
+    return pos.y + ER_HEADER_HEIGHT + idx * ER_ROW_HEIGHT + ER_ROW_HEIGHT / 2;
+  };
+
+  if (nodes.length === 0) {
+    return (
+      <div className="empty-state">
+        <h3>No tables found</h3>
+        <p>This database does not contain any tables to visualize.</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="er-view">
+      <div className="toolbar">
+        <div className="toolbar-group">
+          <div className="search-input-wrap" style={{ width: 190 }}>
+            <IconSearch />
+            <input
+              type="text"
+              className="input"
+              placeholder="Highlight table..."
+              value={highlightQuery}
+              onChange={(e) => setHighlightQuery(e.target.value)}
+            />
+          </div>
+          <span className="meta-text">
+            {nodes.length} {showViews ? 'objects' : 'tables'} · {edges.length} foreign keys
+          </span>
+        </div>
+
+        <div className="toolbar-group">
+          <button
+            type="button"
+            className={`btn btn-sm ${compact ? 'btn-primary' : ''}`}
+            onClick={() => setCompact((v) => !v)}
+          >
+            {compact ? 'Full columns' : 'Compact'}
+          </button>
+          {schema.views.length > 0 && (
+            <button
+              type="button"
+              className={`btn btn-sm ${showViews ? 'btn-primary' : ''}`}
+              onClick={() => setShowViews((v) => !v)}
+            >
+              {showViews ? 'Hide views' : 'Show views'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
+            title="Zoom out"
+          >
+            −
+          </button>
+          <span className="meta-text" style={{ minWidth: 38, textAlign: 'center' }}>
+            {Math.round(viewport.zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(2.5, v.zoom * 1.15) }))}
+            title="Zoom in"
+          >
+            +
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => fitToScreen(positions)}>
+            Fit
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => resetLayout()}>
+            <IconRefresh size={12} /> Layout
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void handleExportSvg()}>
+            <IconDownload size={12} /> SVG
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={wrapRef}
+        className={`er-canvas-wrap ${isPanning ? 'grabbing' : ''}`}
+        onWheel={handleWheel}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          setIsPanning(true);
+          dragRef.current = {
+            mode: 'pan',
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: viewport.x,
+            origY: viewport.y
+          };
+        }}
+      >
+        <svg ref={svgRef} className="er-svg">
+          <defs>
+            <marker
+              id="er-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="#58a6ff" />
+            </marker>
+            <marker
+              id="er-arrow-muted"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="#6e7681" />
+            </marker>
+            <marker
+              id="er-many"
+              viewBox="0 0 10 10"
+              refX="2"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto"
+            >
+              <path d="M 9 1 L 2 5 L 9 9" fill="none" stroke="#58a6ff" strokeWidth="1.4" />
+            </marker>
+          </defs>
+
+          <g
+            data-viewport="true"
+            transform={`translate(${viewport.x}, ${viewport.y}) scale(${viewport.zoom})`}
+          >
+            {/* Foreign key edges */}
+            {edges.map((edge) => {
+              const fromPos = positions[edge.fromTable];
+              const toPos = positions[edge.toTable];
+              if (!fromPos || !toPos) return null;
+
+              const isSelf = edge.fromTable === edge.toTable;
+              const y1 = getColAnchorY(edge.fromTable, edge.fromColumn);
+              const y2 = getColAnchorY(edge.toTable, edge.toColumn);
+
+              let pathD: string;
+              if (isSelf) {
+                const x1 = fromPos.x + fromPos.width;
+                pathD = `M ${x1} ${y1} C ${x1 + 52} ${y1 - 24}, ${x1 + 52} ${y2 + 24}, ${x1} ${y2}`;
+              } else {
+                const fromCenterX = fromPos.x + fromPos.width / 2;
+                const toCenterX = toPos.x + toPos.width / 2;
+                const goingLeft = toCenterX < fromCenterX;
+                const x1 = goingLeft ? fromPos.x : fromPos.x + fromPos.width;
+                const x2 = goingLeft ? toPos.x + toPos.width : toPos.x;
+                const curveOffset = Math.max(48, Math.abs(x2 - x1) * 0.48);
+                const c1x = goingLeft ? x1 - curveOffset : x1 + curveOffset;
+                const c2x = goingLeft ? x2 + curveOffset : x2 - curveOffset;
+                pathD = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+              }
+
+              const isActive =
+                activeFocus !== null &&
+                (edge.fromTable === activeFocus || edge.toTable === activeFocus);
+              const dimmed = activeFocus !== null && !isActive;
+
+              return (
+                <path
+                  key={edge.key}
+                  d={pathD}
+                  fill="none"
+                  stroke={isActive ? '#58a6ff' : '#6e7681'}
+                  strokeWidth={isActive ? 2.2 : 1.4}
+                  strokeOpacity={dimmed ? 0.18 : isActive ? 0.98 : 0.7}
+                  markerStart={isActive ? 'url(#er-many)' : undefined}
+                  markerEnd={isActive ? 'url(#er-arrow)' : 'url(#er-arrow-muted)'}
+                >
+                  <title>
+                    {edge.fromTable}.{edge.fromColumn} → {edge.toTable}.{edge.toColumn}
+                  </title>
+                </path>
+              );
+            })}
+
+            {/* Table cards */}
+            {nodes.map((table) => {
+              const pos = positions[table.name];
+              if (!pos) return null;
+
+              const matchesSearch = !searchLower || table.name.toLowerCase().includes(searchLower);
+              const dimmed =
+                (relatedTables !== null && !relatedTables.has(table.name)) ||
+                (searchLower.length > 0 && !matchesSearch);
+              const isSelected = selectedObject === table.name;
+              const isHovered = hoveredTable === table.name;
+
+              return (
+                <g
+                  key={table.name}
+                  transform={`translate(${pos.x}, ${pos.y})`}
+                  opacity={dimmed ? 0.25 : 1}
+                  style={{ cursor: 'move' }}
+                  onMouseEnter={() => setHoveredTable(table.name)}
+                  onMouseLeave={() => setHoveredTable(null)}
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    dragRef.current = {
+                      mode: 'node',
+                      name: table.name,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: pos.x,
+                      origY: pos.y
+                    };
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToTable(table.name);
+                  }}
+                >
+                  {/* Drop shadow */}
+                  <rect
+                    x={0}
+                    y={2}
+                    width={pos.width}
+                    height={pos.height}
+                    rx={7}
+                    fill="#000000"
+                    fillOpacity={0.25}
+                  />
+                  {/* Card surface */}
+                  <rect
+                    width={pos.width}
+                    height={pos.height}
+                    rx={7}
+                    fill="var(--vscode-editorWidget-background, #21252b)"
+                    stroke={
+                      isHovered || isSelected
+                        ? '#58a6ff'
+                        : table.type === 'view'
+                          ? '#d2a8ff'
+                          : 'rgba(139, 148, 158, 0.35)'
+                    }
+                    strokeWidth={isHovered || isSelected ? 1.8 : 1}
+                  />
+                  {/* Header background */}
+                  <rect
+                    width={pos.width}
+                    height={ER_HEADER_HEIGHT}
+                    rx={7}
+                    fill={
+                      table.type === 'view'
+                        ? 'rgba(210, 168, 255, 0.14)'
+                        : 'rgba(88, 166, 255, 0.13)'
+                    }
+                  />
+                  <rect
+                    y={ER_HEADER_HEIGHT - 7}
+                    width={pos.width}
+                    height={7}
+                    fill={
+                      table.type === 'view'
+                        ? 'rgba(210, 168, 255, 0.14)'
+                        : 'rgba(88, 166, 255, 0.13)'
+                    }
+                  />
+                  <line
+                    x1={0}
+                    y1={ER_HEADER_HEIGHT}
+                    x2={pos.width}
+                    y2={ER_HEADER_HEIGHT}
+                    stroke="rgba(139, 148, 158, 0.25)"
+                  />
+
+                  {/* Table name */}
+                  <text
+                    x={10}
+                    y={21}
+                    fontSize={12.5}
+                    fontWeight={600}
+                    fill="var(--vscode-editor-foreground, #e6edf3)"
+                    fontFamily="var(--vscode-font-family, system-ui, sans-serif)"
+                  >
+                    {table.name.length > 22 ? `${table.name.slice(0, 21)}…` : table.name}
+                  </text>
+                  {/* Row count */}
+                  <text
+                    x={pos.width - 10}
+                    y={21}
+                    fontSize={10}
+                    textAnchor="end"
+                    fill="var(--vscode-descriptionForeground, #8b949e)"
+                    fontFamily="var(--vscode-editor-font-family, monospace)"
+                  >
+                    {table.type === 'view'
+                      ? 'VIEW'
+                      : table.rowCount !== null
+                        ? formatNumber(table.rowCount)
+                        : 'VIRT'}
+                  </text>
+
+                  {compact ? (
+                    <text
+                      x={10}
+                      y={ER_HEADER_HEIGHT + 15}
+                      fontSize={10.5}
+                      fill="var(--vscode-descriptionForeground, #8b949e)"
+                    >
+                      {table.columns.length} cols · {table.foreignKeys.length} FKs
+                    </text>
+                  ) : (
+                    table.columns.map((col, idx) => {
+                      const ry = ER_HEADER_HEIGHT + idx * ER_ROW_HEIGHT + 16;
+                      return (
+                        <g key={col.name}>
+                          {col.pk > 0 ? (
+                            <text
+                              x={10}
+                              y={ry}
+                              fontSize={9}
+                              fontWeight={700}
+                              fill="#e3b341"
+                              fontFamily="monospace"
+                            >
+                              PK
+                            </text>
+                          ) : col.isForeignKey ? (
+                            <text
+                              x={10}
+                              y={ry}
+                              fontSize={9}
+                              fontWeight={700}
+                              fill="#58a6ff"
+                              fontFamily="monospace"
+                            >
+                              FK
+                            </text>
+                          ) : null}
+                          <text
+                            x={28}
+                            y={ry}
+                            fontSize={11.5}
+                            fill="var(--vscode-editor-foreground, #e6edf3)"
+                            fontFamily="var(--vscode-editor-font-family, monospace)"
+                          >
+                            {col.name.length > 18 ? `${col.name.slice(0, 17)}…` : col.name}
+                          </text>
+                          <text
+                            x={pos.width - 10}
+                            y={ry}
+                            fontSize={9.5}
+                            textAnchor="end"
+                            fill="var(--vscode-descriptionForeground, #8b949e)"
+                            fontFamily="var(--vscode-editor-font-family, monospace)"
+                          >
+                            {shortType(col.type)}
+                            {col.notNull ? '*' : ''}
+                          </text>
+                        </g>
+                      );
+                    })
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        </svg>
+
+        <div className="er-hint">
+          Drag tables to arrange · Scroll to zoom · Drag canvas to pan · Double-click table to browse data
+        </div>
+      </div>
+    </div>
+  );
+};

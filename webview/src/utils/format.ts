@@ -1,0 +1,109 @@
+import type { CellValue } from '@shared/db/types';
+import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatNumber(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+}
+
+export function looksLikeJson(value: string): boolean {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      JSON.parse(trimmed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function tryPrettyJson(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return null;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return null;
+  }
+}
+
+export function looksLikeUrl(value: string): boolean {
+  return /^https?:\/\/\S+$/i.test(value.trim());
+}
+
+export function cellToPlainString(cell: CellValue): string {
+  if (cell === null) return 'NULL';
+  if (typeof cell === 'number') return String(cell);
+  if (typeof cell === 'string') return cell;
+  if (isBlobCell(cell)) return `[BLOB ${formatBytes(cell.byteLength)}]`;
+  if (isTruncatedTextCell(cell)) return cell.preview;
+  return '';
+}
+
+export function shortType(type: string): string {
+  const clean = (type || 'ANY').toUpperCase().trim();
+  if (clean.includes('INT')) return 'INT';
+  if (clean.includes('CHAR') || clean.includes('CLOB') || clean.includes('TEXT')) return 'TEXT';
+  if (clean.includes('BLOB')) return 'BLOB';
+  if (clean.includes('REAL') || clean.includes('FLOA') || clean.includes('DOUB')) return 'REAL';
+  if (clean.includes('BOOL')) return 'BOOL';
+  if (clean.includes('DATE') || clean.includes('TIME')) return 'TIME';
+  if (clean.includes('DEC') || clean.includes('NUM')) return 'NUM';
+  return clean.slice(0, 6);
+}
+
+export function formatSqlBasic(sql: string): string {
+  const keywords = [
+    'SELECT',
+    'FROM',
+    'WHERE',
+    'LEFT JOIN',
+    'RIGHT JOIN',
+    'INNER JOIN',
+    'FULL JOIN',
+    'CROSS JOIN',
+    'JOIN',
+    'GROUP BY',
+    'ORDER BY',
+    'HAVING',
+    'LIMIT',
+    'OFFSET',
+    'UNION ALL',
+    'UNION',
+    'ON',
+    'AND',
+    'OR'
+  ];
+  let formatted = sql.trim().replace(/\s+/g, ' ');
+  for (const kw of keywords) {
+    const regex = new RegExp(`\\b${kw}\\b`, 'gi');
+    formatted = formatted.replace(regex, (match) => {
+      const upper = match.toUpperCase();
+      if (upper === 'AND' || upper === 'OR') return `\n  ${upper}`;
+      if (upper === 'ON') return `\n  ${upper}`;
+      return `\n${upper}`;
+    });
+  }
+  return formatted.trim();
+}
+
+export function formatRelativeTime(timestamp: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return new Date(timestamp).toLocaleDateString();
+}
