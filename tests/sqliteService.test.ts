@@ -411,6 +411,30 @@ describe('SqliteService integration', () => {
     db.dispose();
   });
 
+  it('finds full-text tables with comment marks in the name', async () => {
+    for (const name of ['docs--en', 'a /* b', "it's", 'x USING rtree']) {
+      const db = await openSql(`
+        CREATE VIRTUAL TABLE "${name}" USING"fts4"(body);
+        INSERT INTO "${name}" (docid, body) VALUES (42, 'first');
+      `);
+      const sql = exportText(db, { source: 'table', table: name }, 'sql');
+      assert.match(sql, /"rowid"\) VALUES \('first', 42\)/, name);
+      db.dispose();
+    }
+  });
+
+  it('puts large integers in the right bin', async () => {
+    const db = await openSql(`CREATE TABLE t (x INTEGER);
+      INSERT INTO t VALUES (9007199254740991), (9007199254740992), (9007199254740993), (9007199254740994), (9007199254740995);`);
+    const counts = (service: typeof db) => service.getColumnStats('t', 'x').numeric?.histogram.map((b) => b.count);
+    assert.deepEqual(counts(db), [1, 1, 1, 1, 1]);
+    db.dispose();
+    const wide = await openSql(`CREATE TABLE t (x INTEGER);
+      INSERT INTO t VALUES (-9000000000000000000), (1799999999999999999), (9000000000000000000);`);
+    assert.deepEqual(counts(wide), [1, 0, 1, 0, 1]);
+    wide.dispose();
+  });
+
   it('gives BLOBs and long texts with the same preview a different hash', async () => {
     const db = await openSql(`CREATE TABLE t (v);
       INSERT INTO t VALUES (zeroblob(99) || x'01'), (CAST(zeroblob(99) || x'01' AS BLOB)), (CAST(zeroblob(99) || x'02' AS BLOB)),

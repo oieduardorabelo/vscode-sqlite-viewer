@@ -380,7 +380,11 @@ export const App: React.FC = () => {
                 history={history}
                 onHistoryChange={handleHistoryChange}
                 maxQueryRows={config.maxQueryRows}
-                onResultChange={setLastQueryResult}
+                onResultChange={(next) => {
+                  setLastQueryResult(next);
+                  // The cell is from the old result
+                  setInspectedCell((cell) => (cell?.request.source === 'query' ? null : cell));
+                }}
                 selectedCellKey={inspectedCell?.key ?? null}
                 onInspectCell={(sel) => {
                   const key = `query:${sel.rowIndex}:${sel.columnIndex}`;

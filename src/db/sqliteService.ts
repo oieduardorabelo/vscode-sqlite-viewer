@@ -772,33 +772,24 @@ export class SqliteService {
     if (min === max) {
       return [{ label: formatShortNum(min), min: toNumberCell(min), max: toNumberCell(max), count }];
     }
-    const bins = planBins(min, max, count, MAX_HISTOGRAM_BINS);
+    const { starts } = planBins(min, max, count, MAX_HISTOGRAM_BINS);
 
-    const bucketRows = this.queryObjects<{ bucket: number; cnt: number }>(
-      `
-      SELECT CAST((${colIdent} - ${sqlLiteral(min)}) / ? AS INTEGER) AS bucket, COUNT(*) AS cnt
+    // Comparing is always exact, but subtracting large integers can overflow and round
+    const bin = starts.slice(1).map((start) => `(${colIdent} >= ${sqlLiteral(start)})`).join(' + ');
+    const rows = this.queryObjects<{ bin: number; cnt: number }>(`
+      SELECT ${bin} AS bin, COUNT(*) AS cnt
       FROM ${tableIdent}
       WHERE typeof(${colIdent}) IN ('integer', 'real')
-      GROUP BY bucket
-    `,
-      [bins.width]
-    );
+      GROUP BY 1
+    `);
+    const counts = new Map(rows.map((row) => [Number(row.bin), Number(row.cnt)]));
 
-    const counts = new Array<number>(bins.count).fill(0);
-    for (const row of bucketRows) {
-      const idx = Math.max(0, Math.min(bins.count - 1, Number(row.bucket)));
-      counts[idx] += Number(row.cnt ?? 0);
-    }
-
-    return counts.map((cnt, i) => {
-      const start = bins.startOf(i);
-      return {
-        label: formatShortNum(start),
-        min: toNumberCell(start),
-        max: toNumberCell(i === bins.count - 1 ? max : bins.startOf(i + 1)),
-        count: cnt
-      };
-    });
+    return starts.map((start, i) => ({
+      label: formatShortNum(start),
+      min: toNumberCell(start),
+      max: toNumberCell(starts[i + 1] ?? max),
+      count: counts.get(i) ?? 0
+    }));
   }
 
   getQueryPlan(sql: string): QueryPlan {
@@ -851,8 +842,12 @@ export class SqliteService {
 }
 
 function isFullTextTable(createSql: string): boolean {
-  const withoutComments = createSql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ');
-  return /\bUSING\s+["'`[]?fts[345]\b/i.test(withoutComments);
+  // A quoted name can have comment marks or "USING fts5" in it, so names lose their spaces
+  const cleaned = createSql.replace(
+    /("(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\])|\/\*[\s\S]*?\*\/|--[^\n]*/g,
+    (_match, quoted?: string) => quoted?.replace(/\s/g, '_') ?? ' '
+  );
+  return /\bUSING\s*["'`[]?fts[345]\b/i.test(cleaned);
 }
 
 /** A column with one of these names hides the real rowid. */

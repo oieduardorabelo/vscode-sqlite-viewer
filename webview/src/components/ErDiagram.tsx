@@ -6,6 +6,7 @@ import {
   computeErLayout,
   ER_HEADER_HEIGHT,
   ER_ROW_HEIGHT,
+  separateCards,
   type NodePosition
 } from '../utils/layout';
 import { host } from '../vscode';
@@ -40,6 +41,9 @@ function describeCard(table: TableInfo): string {
   const links = targets.length > 0 ? `, points to ${targets.join(', ')}` : '';
   return `${table.type} ${table.name}, ${formatCount(table.columns.length, 'column')}${links}`;
 }
+
+const toSaved = (positions: Record<string, NodePosition>): ErLayout['positions'] =>
+  Object.fromEntries(Object.entries(positions).map(([name, { x, y }]) => [name, { x, y }]));
 
 export const ErDiagram: React.FC<ErDiagramProps> = ({
   schema,
@@ -148,13 +152,24 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
     requestAnimationFrame(() => fitToScreen(automatic));
   };
 
+  const toggleCompact = () => {
+    const next = { ...layout, compact: !compact };
+    // Only cards that grow can cover others, so all other choices keep the places of the user
+    if (compact && Object.keys(layout.positions).length > 0) {
+      // Hidden views too, because they can show again later
+      const all = computeErLayout([...schema.tables, ...schema.views], next.compact);
+      next.positions = toSaved(separateCards(applySavedPositions(all, layout.positions)));
+    }
+    onLayoutChange(next);
+  };
+
   /** Saves all tables, because the automatic place of the others can change later. */
   const moveTable = (name: string, x: number, y: number) =>
     onLayoutChange({
       ...layout,
       positions: {
         ...layout.positions,
-        ...Object.fromEntries(Object.entries(positions).map(([n, p]) => [n, { x: p.x, y: p.y }])),
+        ...toSaved(positions),
         [name]: { x, y }
       }
     });
@@ -358,7 +373,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
             type="button"
             className={`btn btn-sm ${compact ? 'btn-primary' : ''}`}
             aria-pressed={compact}
-            onClick={() => onLayoutChange({ ...layout, compact: !compact })}
+            onClick={toggleCompact}
           >
             {compact ? 'Full columns' : 'Compact'}
           </button>

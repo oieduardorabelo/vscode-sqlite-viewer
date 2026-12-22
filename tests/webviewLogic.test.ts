@@ -4,7 +4,7 @@ import type { TableInfo } from '../src/db/types';
 import { buildChartSeries, chartRange } from '../webview/src/utils/chartSeries';
 import { formatCount, formatExact, formatNumber } from '../webview/src/utils/format';
 import { moveInGrid } from '../webview/src/utils/gridKeys';
-import { applySavedPositions, computeErLayout } from '../webview/src/utils/layout';
+import { applySavedPositions, computeErLayout, separateCards } from '../webview/src/utils/layout';
 
 const table = (name: string, parents: string[] = []) =>
   ({ name, columns: [{}, {}], foreignKeys: parents.map((toTable) => ({ toTable })) }) as unknown as TableInfo;
@@ -19,6 +19,17 @@ describe('saved ER layout', () => {
     assert.deepEqual(Object.keys(result).sort(), ['logs', 'orders', 'users']);
     assert.deepEqual([result.users.x, result.users.y], [500, 10]);
     assert.ok(result.logs.y >= result.orders.y + result.orders.height);
+  });
+
+  it('has no covered cards after compact cards grow', () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'].map((n) => table(n));
+    const compact = computeErLayout(names, true);
+    const grown = separateCards(applySavedPositions(computeErLayout(names, false), compact));
+    const cards = Object.values(grown);
+    for (const [i, a] of cards.entries())
+      for (const b of cards.slice(i + 1))
+        assert.ok(a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height);
+    assert.deepEqual(separateCards(grown), grown, 'cards with enough space stay');
   });
 
   it('uses the automatic layout when nothing is saved', () => {
@@ -72,6 +83,21 @@ describe('chart data', () => {
     ]);
   });
 
+  it('does not lose small parts of a sum, or digits of an average', () => {
+    const value = (cells: unknown[], aggregate: 'sum' | 'avg') =>
+      buildChartSeries(cells.map((c) => ['a', c]) as [string, never][], { type: 'bar', aggregate, x: 0, y: 1 }).points[0].value;
+    const big = (digits: string) => ({ kind: 'bigint', digits });
+    assert.equal(value([big('9007199254740992'), 0.5, 0.5, 0.5, 0.5], 'sum'), 9007199254740994n);
+    assert.equal(value([big('9007199254740993'), big('9007199254740993')], 'avg'), 9007199254740993n);
+    assert.equal(value([big('9007199254740993'), big('9007199254740994')], 'avg'), 9007199254740994);
+    assert.equal(value([big('-9007199254740993'), big('-9007199254740994')], 'avg'), -9007199254740994);
+    assert.equal(value([1e308, 1e307, 1], 'avg'), 1.1e308 / 3);
+    assert.equal(value([1, 2], 'avg'), 1.5);
+    const edge = [big('-9007199254740993'), 0.5].map((c) => [c]) as never[][];
+    const { points } = buildChartSeries(edge, { type: 'histogram', aggregate: 'count', x: 0, y: 0 });
+    assert.deepEqual([points[0].value, points.at(-1)?.value], [1, 1]);
+  });
+
   it('does not read text such as 0x10 as a number', () => {
     const rows = [['a', '0x10'], ['a', ' 2.5 '], ['a', '1e1'], ['a', 'x']];
     const huge = buildChartSeries([[0], ['1'.repeat(400)], ['9'.repeat(30)]], { type: 'histogram', aggregate: 'count', x: 0, y: 0 });
@@ -110,13 +136,13 @@ describe('numbers as text', () => {
   it('does not show a small number as 0', () => {
     assert.equal(formatNumber(0.00001234), 0.00001234.toLocaleString(undefined, { maximumSignificantDigits: 4 }));
     assert.notEqual(formatNumber(-0.00001), '0');
-    assert.equal(formatNumber(0), '0');
+    assert.equal(formatNumber(0), (0).toLocaleString());
     const exact = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 10 });
     for (const n of [1.00001, 0.123456789, 5411.76]) assert.equal(formatExact(n), exact(n));
     assert.equal(formatExact(0.1 + 0.2), exact(0.3));
   });
   it('has the right plural', () => {
-    assert.deepEqual([0, 1, 2].map((n) => formatCount(n, 'row')), ['0 rows', '1 row', '2 rows']);
+    assert.deepEqual([0, 1, 2].map((n) => formatCount(n, 'row')), [`${(0).toLocaleString()} rows`, `${(1).toLocaleString()} row`, `${(2).toLocaleString()} rows`]);
   });
 });
 

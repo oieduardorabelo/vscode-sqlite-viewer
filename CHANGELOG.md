@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed:** a SQL export of a full-text table lost the `rowid` when the table name has `--` or `/*`.
+- **Fixed:** the histogram in stats put some integers over 9,007,199,254,740,991 in the wrong bar.
+- **Fixed:** the average in charts rounded large integers, and a sum of a large number and many small ones lost the small ones.
+- **Fixed:** two different BLOBs or long texts could have the same label in a chart.
+- **Fixed:** a new query result kept the Cell Inspector of the old one open.
+- **Screen readers:** the query history panel now has a name.
+- **Fixed:** ER diagram tables covered each other after you moved one in the **Compact** view and went back to full columns.
+
 ## 0.6.0
 
 - **Keyboard:** everything works without a mouse. New in the grid: `Home`, `End`, `Page Up`, `Page Down`, and `Enter` to follow a foreign key. Query results, the ER diagram, and the export menu now have keys too.

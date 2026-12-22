@@ -502,7 +502,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
       </div>
 
       {showHistory && (
-        <aside className="query-history">
+        <aside className="query-history" aria-label="Query history">
           <div className="inspector-header">
             <strong style={{ fontSize: 12 }}>History</strong>
             {history.length > 0 && (

@@ -2,10 +2,9 @@
 export type Numeric = number | bigint;
 
 export interface HistogramBins {
-  count: number;
   width: number;
-  /** The lowest value of a bin. */
-  startOf: (bin: number) => Numeric;
+  /** The lowest value of each bin. A value is in the last bin that starts at or below it. */
+  starts: Numeric[];
 }
 
 const MIN_BINS = 5;
@@ -24,15 +23,17 @@ export function planBins(min: Numeric, max: Numeric, valueCount: number, maxBins
   const range = distance(min, max);
   const wanted = Math.min(maxBins, Math.max(MIN_BINS, Math.ceil(Math.sqrt(valueCount))));
   const isLarge = typeof min === 'bigint' || typeof max === 'bigint';
+  const startsOf = (count: number, start: (bin: number) => Numeric) =>
+    Array.from({ length: count }, (_, bin) => start(bin));
   if (isLarge && isWhole(min) && isWhole(max)) {
     // Whole steps, and not more bins than different integers
     const width = Math.ceil((range + 1) / wanted);
+    const count = Math.min(wanted, Math.ceil((range + 1) / width));
     return {
-      count: Math.min(wanted, Math.ceil((range + 1) / width)),
       width,
-      startOf: (bin) => simplify(BigInt(min) + BigInt(bin) * BigInt(width))
+      starts: startsOf(count, (bin) => simplify(BigInt(min) + BigInt(bin) * BigInt(width)))
     };
   }
   const width = range / wanted;
-  return { count: wanted, width, startOf: (bin) => Number(min) + bin * width };
+  return { width, starts: startsOf(wanted, (bin) => (bin === 0 ? min : Number(min) + bin * width)) };
 }

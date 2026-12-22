@@ -1,5 +1,5 @@
 import { isBlobCell, isTruncatedTextCell, type CellValue } from '@shared/db/types';
-import { distance, isWhole, planBins, simplify, type Numeric } from '@shared/db/histogram';
+import { isWhole, planBins, simplify, type Numeric } from '@shared/db/histogram';
 import { cellToNumber, cellToPlainString } from './format';
 
 export type ChartType = 'bar' | 'line' | 'histogram';
@@ -23,16 +23,19 @@ const highest = <T extends Numeric>(values: T[]) => values.reduce((a, b) => (b >
 
 function sum(values: Numeric[]): Numeric {
   const whole = simplify(values.filter(isWhole).reduce<bigint>((a, b) => a + BigInt(b), 0n));
-  const rest = values.filter((v) => !isWhole(v));
-  return rest.length === 0 ? whole : rest.reduce<number>((a, b) => a + Number(b), Number(whole));
+  // Small parts would get lost one by one next to a large number, so add them first
+  const rest = values.filter((v) => !isWhole(v)).reduce<number>((a, b) => a + Number(b), 0);
+  return isWhole(rest) ? simplify(BigInt(whole) + BigInt(rest)) : Number(whole) + rest;
 }
 
-function average(values: Numeric[]): number {
+function average(values: Numeric[]): Numeric {
   const total = sum(values);
   if (typeof total === 'number') return total / values.length;
-  // Divide before rounding
   const count = BigInt(values.length);
-  return Number(total / count) + Number(total % count) / values.length;
+  if (total % count === 0n) return simplify(total / count);
+  // 64 more bits, so it is only rounded once
+  const scaled = Number((total << 64n) / count);
+  return Number.isFinite(scaled) ? scaled / 2 ** 64 : Number(total / count);
 }
 
 /** Only numbers count, also in text such as '20', like in SQLite. A group without numbers has no value. */
@@ -50,23 +53,26 @@ function histogram(all: Numeric[]): ChartPoint[] {
   const max = highest(values);
   if (min === max) return [{ label: String(min), value: values.length }];
 
-  const bins = planBins(min, max, values.length, MAX_POINTS.histogram);
-  const counts = new Array<number>(bins.count).fill(0);
-  for (const v of values) counts[Math.min(bins.count - 1, Math.floor(distance(min, v) / bins.width))]++;
+  const { starts, width } = planBins(min, max, values.length, MAX_POINTS.histogram);
+  const counts = new Array<number>(starts.length).fill(0);
+  for (const v of values) counts[starts.findLastIndex((start) => v >= start)]++;
   // Enough digits to tell two bins apart
-  const digits = Math.min(20, Math.max(0, 1 - Math.floor(Math.log10(bins.width))));
-  return counts.map((value, i) => {
-    const start = bins.startOf(i);
-    return { label: typeof start === 'bigint' ? String(start) : start.toFixed(digits), value };
-  });
+  const digits = Math.min(20, Math.max(0, 1 - Math.floor(Math.log10(width))));
+  return starts.map((start, i) => ({
+    label: typeof start === 'bigint' ? String(start) : start.toFixed(digits),
+    value: counts[i]
+  }));
 }
+
+/** With 1,000 different values, 6 digits are the same for two of them in 3% of cases. */
+const HASH_DIGITS = 10;
 
 /** BLOBs and long texts can look the same, so their label has a part of the hash. */
 function labelOf(cell: CellValue): string {
   if (cell === null) return '(NULL)';
   const text = cellToPlainString(cell);
-  if (isBlobCell(cell)) return `#${cell.hash.slice(0, 6)} ${text}`;
-  if (isTruncatedTextCell(cell)) return `${text.slice(0, 60)}… #${cell.hash.slice(0, 6)}`;
+  if (isBlobCell(cell)) return `#${cell.hash.slice(0, HASH_DIGITS)} ${text}`;
+  if (isTruncatedTextCell(cell)) return `${text.slice(0, 60)}… #${cell.hash.slice(0, HASH_DIGITS)}`;
   return text;
 }
 

@@ -266,7 +266,8 @@ const status = (text) => `return doc.querySelector('.pagination [role=status]')?
 /** Every control needs a name for screen readers. */
 async function checkNames(view) {
   const missing = await until(`names all controls of ${view}`, `
-    const hasName = (e) => ['aria-label', 'title'].some((a) => e.getAttribute(a)?.trim()) || (e.tagName !== 'SELECT' && e.textContent.trim());
+    // The text inside only names a button, not a grid or a picture
+    const hasName = (e) => ['aria-label', 'title'].some((a) => e.getAttribute(a)?.trim()) || (e.matches('button, [role=button]') && e.textContent.trim());
     const list = all('button, input, select, textarea, [role=button], [role=grid], [role=img], aside').filter((e) => !hasName(e));
     return { list: list.map((e) => e.outerHTML.slice(0, 200)) };`);
   assert.deepEqual(missing.list, []);
@@ -428,7 +429,7 @@ try {
   await until('copies the row', press('Copy row JSON'));
   await until('says it was copied', `document.body.textContent.includes('Copied')`, { inPage: true });
   await pressKey('Enter');
-  await until('Enter follows the foreign key', `return ${heading('customers')} && ${rowCount} === 1;`);
+  await until('Enter follows the foreign key', `return ${heading('customers')} && ${rowCount} === 1 && doc.querySelector('.data-table tbody tr').cells[1].textContent.trim() === '${orders[0].customer_id}';`);
 
   await until('goes to customers', `
     if (${heading('customers')} && ${rowCount} > 1) return true;
@@ -452,15 +453,21 @@ try {
   // Exports of a table
   await until('selects orders', selectTable('orders'));
   await until('shows orders', `return ${heading('orders')} && ${rowCount} === 100;`);
-  const csv = await exportAs('CSV', 'orders.csv');
-  assert.equal(csv.trim().split('\n').length, orders.length + 1);
+  /** One line for each row, with all its values. */
+  const checkLines = (text, headerLines) => {
+    const lines = text.trim().split(/\r?\n/).slice(headerLines);
+    assert.equal(lines.length, orders.length);
+    orders.forEach((row, i) => {
+      for (const value of Object.values(row)) assert.ok(value === null || lines[i].includes(String(value)), `${value} is in: ${lines[i]}`);
+    });
+  };
+  checkLines(await exportAs('CSV', 'orders.csv'), 1);
   assert.deepEqual(JSON.parse(await exportAs('JSON', 'orders.json')), orders.map((row) => ({ ...row })));
   const imported = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
   imported.exec(await exportAs('SQL', 'orders.sql'));
   assert.deepEqual(imported.prepare('SELECT * FROM orders').all(), orders);
   imported.close();
-  const markdown = await exportAs('Markdown', 'orders.md');
-  assert.equal(markdown.trim().split('\n').length, orders.length + 2);
+  checkLines(await exportAs('Markdown', 'orders.md'), 2);
   console.log('✔ the exported files have the same rows as the database');
 
   // SQL results, format and history
@@ -482,6 +489,11 @@ try {
   await pressKey('Escape');
   const result = JSON.parse(await exportAs('JSON', 'query_result.json'));
   assert.equal(result.length, 40);
+  await until('selects a cell of the result', `doc.querySelector('.data-table tbody tr').cells[1].click(); return true;`);
+  await until('opens the inspector for it', `return Boolean(doc.querySelector('.inspector'));`);
+  await until('types another query', typeSql('SELECT 1 UNION ALL SELECT 2;'));
+  await until('runs it', press('Run'));
+  await until('the new result closes the inspector', `return ${rowCount} === 2 && !doc.querySelector('.inspector');`);
   await until('shows the history', `
     if (doc.querySelector('.history-item')) return true;
     all('button').find((b) => b.textContent.startsWith('History')).click(); return false;`);
@@ -548,10 +560,11 @@ try {
   await checkNames('Stats & Charts');
   await until('opens the chart builder', press('Quick Chart Builder'));
   await until('picks a column', setValue('[aria-label="X column"]', 'status', 'change'));
-  const statuses = demo.prepare('SELECT count(*) AS n FROM orders GROUP BY status ORDER BY n DESC').all();
+  const statuses = demo.prepare('SELECT status, count(*) AS n FROM orders GROUP BY status').all();
   await until('the chart has the right counts', `
     const label = doc.querySelector('.chart-builder svg[role=img]')?.getAttribute('aria-label') ?? '';
-    return label.split(', ').map((p) => p.split(': ')[1]).join() === '${statuses.map((s) => s.n).join()}';`);
+    const parts = label.split(', ');
+    return parts.length === ${statuses.length} && ${JSON.stringify(statuses.map((s) => `${s.status}: ${s.n}`))}.every((p) => parts.includes(p));`);
   await checkNames('Quick Chart Builder');
   demo.close();
 

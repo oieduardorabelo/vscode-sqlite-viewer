@@ -12,6 +12,7 @@ export const ER_HEADER_HEIGHT = 34;
 export const ER_ROW_HEIGHT = 23;
 export const ER_COMPACT_HEIGHT = 56;
 const ER_NEW_TABLE_GAP = 48;
+const ER_ROW_GAP = 34;
 
 export function getTableCardHeight(table: TableInfo, compact: boolean): number {
   if (compact) return ER_COMPACT_HEIGHT;
@@ -103,7 +104,7 @@ export function computeErLayout(
   }
 
   const gapX = 96;
-  const gapY = 34;
+  const gapY = ER_ROW_GAP;
   const startX = 48;
   const startY = 48;
 
@@ -167,4 +168,21 @@ export function applySavedPositions(
     x += ER_NODE_WIDTH + ER_NEW_TABLE_GAP;
   }
   return result;
+}
+
+/** Moves cards down until none covers another, because cards grow without the compact view. */
+export function separateCards(positions: Record<string, NodePosition>): Record<string, NodePosition> {
+  const placed: [string, NodePosition][] = [];
+  const sorted = Object.entries(positions).sort(([, a], [, b]) => a.y - b.y || a.x - b.x);
+  for (const [name, card] of sorted) {
+    let y = card.y;
+    const findCovered = () =>
+      placed.find(
+        ([, p]) =>
+          card.x < p.x + p.width && p.x < card.x + card.width && y < p.y + p.height && p.y < y + card.height
+      );
+    for (let hit = findCovered(); hit; hit = findCovered()) y = hit[1].y + hit[1].height + ER_ROW_GAP;
+    placed.push([name, { ...card, y }]);
+  }
+  return Object.fromEntries(placed);
 }
