@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { EXPORT_FORMATS } from '@shared/db/exportFormats';
 import type { ExportFormat } from '@shared/db/types';
 import { IconChevronDown, IconDownload } from './Icons';
 
@@ -47,14 +48,17 @@ export const ExportMenu: React.FC<ExportMenuProps> = ({
       </button>
       {open && (
         <div className="dropdown-menu">
-          <button type="button" className="dropdown-item" onClick={() => handleSelect('csv')}>
-            <span>Export as CSV</span>
-            <span className="pill pill-muted">.csv</span>
-          </button>
-          <button type="button" className="dropdown-item" onClick={() => handleSelect('json')}>
-            <span>Export as JSON</span>
-            <span className="pill pill-muted">.json</span>
-          </button>
+          {(Object.keys(EXPORT_FORMATS) as ExportFormat[]).map((format) => (
+            <button
+              key={format}
+              type="button"
+              className="dropdown-item"
+              onClick={() => handleSelect(format)}
+            >
+              <span>Export as {EXPORT_FORMATS[format].label}</span>
+              <span className="pill pill-muted">.{format}</span>
+            </button>
+          ))}
         </div>
       )}
     </div>

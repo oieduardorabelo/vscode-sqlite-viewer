@@ -1,46 +1,49 @@
-import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { SqliteService } from '../db/sqliteService';
+import { CANCELLED, DbClient, type DbSource } from '../db/dbClient';
+import { EXPORT_FORMATS } from '../db/exportFormats';
 import { safeFileName } from '../db/sqlUtils';
-import type { QueryHistoryEntry, ViewerConfig } from '../db/types';
+import type {
+  ColumnStats,
+  ExportFormat,
+  ExportRequest,
+  QueryHistoryEntry,
+  TableStatsResponse,
+  ViewerConfig
+} from '../db/types';
 import type {
   ExtensionToWebviewMessage,
+  ResponsePayload,
+  SaveResult,
   WebviewToExtensionMessage
 } from '../protocol/messages';
 
 const MAX_HISTORY_ITEMS = 50;
 
-class SqliteDocument implements vscode.CustomDocument {
-  readonly uri: vscode.Uri;
-  readonly service: SqliteService;
-  private readonly onDisposeCallback: () => void;
+/** Files over this size do not fit in WASM memory. */
+const MAX_FILE_BYTES = 2 * 1024 ** 3 - 1;
 
-  constructor(uri: vscode.Uri, service: SqliteService, onDisposeCallback: () => void) {
-    this.uri = uri;
-    this.service = service;
-    this.onDisposeCallback = onDisposeCallback;
-  }
+class SqliteDocument implements vscode.CustomDocument {
+  /** Size and time of the file when it was read. */
+  loadedVersion = '';
+
+  constructor(
+    readonly uri: vscode.Uri,
+    readonly db: DbClient
+  ) {}
 
   dispose(): void {
-    this.service.dispose();
-    this.onDisposeCallback();
+    this.db.dispose();
   }
 }
 
 export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider<SqliteDocument> {
   public static readonly viewType = 'sqliteViewer.database';
 
-  private wasmBinary: Uint8Array | null = null;
-
   constructor(private readonly context: vscode.ExtensionContext) {}
-
-  private async getWasmBinary(): Promise<Uint8Array> {
-    if (this.wasmBinary) return this.wasmBinary;
-    const wasmUri = vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'sql-wasm.wasm');
-    this.wasmBinary = await vscode.workspace.fs.readFile(wasmUri);
-    return this.wasmBinary;
-  }
 
   private getConfig(): ViewerConfig {
     const cfg = vscode.workspace.getConfiguration('sqliteViewer');
@@ -63,65 +66,55 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     await this.context.workspaceState.update(this.historyKey(uri), trimmed);
   }
 
-  private async loadDatabaseIntoService(uri: vscode.Uri, service: SqliteService): Promise<void> {
-    const stat = await vscode.workspace.fs.stat(uri);
+  private async confirmFileSize(uri: vscode.Uri): Promise<void> {
+    const { size } = await vscode.workspace.fs.stat(uri);
+    const name = path.basename(uri.path);
+    const sizeMb = size / (1024 * 1024);
+    if (size > MAX_FILE_BYTES) {
+      throw new Error(`${name} is ${sizeMb.toFixed(0)} MB. Files of 2 GB or more are not supported.`);
+    }
+
     const maxFileSizeMb = vscode.workspace
       .getConfiguration('sqliteViewer')
-      .get<number>('maxFileSizeMb', 150);
-    const fileSizeMb = stat.size / (1024 * 1024);
-
-    if (fileSizeMb > maxFileSizeMb) {
-      const choice = await vscode.window.showWarningMessage(
-        `${path.basename(uri.fsPath)} is ${fileSizeMb.toFixed(1)} MB (above the ${maxFileSizeMb} MB warning threshold). Loading it into WASM memory may be slow.`,
-        'Load Anyway',
-        'Cancel'
-      );
-      if (choice !== 'Load Anyway') {
-        throw new Error(
-          `Cancelled loading ${path.basename(uri.fsPath)} (${fileSizeMb.toFixed(1)} MB). Adjust sqliteViewer.maxFileSizeMb to raise this threshold.`
-        );
-      }
-    }
-
-    let hasWalFile = false;
-    let walSizeBytes = 0;
-    try {
-      const walUri = uri.with({ path: `${uri.path}-wal` });
-      const walStat = await vscode.workspace.fs.stat(walUri);
-      if (walStat.size > 0) {
-        hasWalFile = true;
-        walSizeBytes = walStat.size;
-      }
-    } catch {
-      // No WAL sidecar present
-    }
-
-    const [bytes, wasm] = await Promise.all([
-      vscode.workspace.fs.readFile(uri),
-      this.getWasmBinary()
-    ]);
-
-    await service.open(
-      bytes,
-      {
-        fileName: path.basename(uri.fsPath || uri.path),
-        fileSizeBytes: stat.size,
-        hasWalFile,
-        walSizeBytes
-      },
-      wasm
+      .get<number>('maxFileSizeMb', 500);
+    if (sizeMb <= maxFileSizeMb) return;
+    const choice = await vscode.window.showWarningMessage(
+      `${name} is ${sizeMb.toFixed(0)} MB. The whole file is loaded into memory, so this can be slow.`,
+      'Load Anyway',
+      'Cancel'
     );
+    if (choice !== 'Load Anyway') {
+      throw new Error(
+        `Cancelled loading ${name} (${sizeMb.toFixed(0)} MB). Change sqliteViewer.maxFileSizeMb to raise the limit of this warning.`
+      );
+    }
   }
 
-  async openCustomDocument(
-    uri: vscode.Uri,
-    _openContext: vscode.CustomDocumentOpenContext,
-    _token: vscode.CancellationToken
-  ): Promise<SqliteDocument> {
-    const service = new SqliteService();
-    return new SqliteDocument(uri, service, () => {
-      // cleanup hook if needed later
-    });
+  private async fileVersion(uri: vscode.Uri): Promise<string> {
+    const { size, mtime } = await vscode.workspace.fs.stat(uri);
+    return `${size}:${mtime}`;
+  }
+
+  private async readDatabase(document: SqliteDocument): Promise<DbSource> {
+    const { uri } = document;
+    document.loadedVersion = await this.fileVersion(uri);
+    const walSizeBytes = await vscode.workspace.fs
+      .stat(uri.with({ path: `${uri.path}-wal` }))
+      .then((stat) => stat.size, () => 0);
+    const bytes = await vscode.workspace.fs.readFile(uri);
+    return {
+      bytes,
+      context: {
+        fileName: path.basename(uri.path),
+        fileSizeBytes: bytes.byteLength,
+        hasWalFile: walSizeBytes > 0,
+        walSizeBytes
+      }
+    };
+  }
+
+  async openCustomDocument(uri: vscode.Uri): Promise<SqliteDocument> {
+    return new SqliteDocument(uri, new DbClient(path.join(__dirname, 'dbWorker.js')));
   }
 
   async resolveCustomEditor(
@@ -137,14 +130,20 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
 
     webviewPanel.webview.html = this.buildWebviewHtml(webviewPanel.webview, webviewRoot);
 
+    let closed = false;
     const post = (message: ExtensionToWebviewMessage): void => {
+      if (closed) return;
       void webviewPanel.webview.postMessage(message);
     };
 
+    let loadRun = 0;
     const loadAndInit = async (): Promise<void> => {
+      const run = ++loadRun;
       try {
-        await this.loadDatabaseIntoService(document.uri, document.service);
-        const schema = document.service.getSchema(true);
+        await this.confirmFileSize(document.uri);
+        await document.db.open(() => this.readDatabase(document));
+        const schema = await document.db.call('getSchema');
+        if (run !== loadRun) return;
         post({
           type: 'init',
           schema,
@@ -152,9 +151,19 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
           queryHistory: this.getQueryHistory(document.uri)
         });
       } catch (err) {
+        if (run !== loadRun) return;
         const message = err instanceof Error ? err.message : String(err);
         post({ type: 'loadError', message });
       }
+    };
+
+    let statsRun = 0;
+    /** Opens the file again, so when it changed, the webview must get the new schema and rows too. */
+    const cancel = async (): Promise<void> => {
+      statsRun++;
+      const version = await this.fileVersion(document.uri).catch(() => '');
+      if (version !== document.loadedVersion) return loadAndInit();
+      await document.db.cancel().catch(() => {});
     };
 
     // Watch for on-disk changes (notify user to reload)
@@ -175,17 +184,50 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
       watcher.onDidCreate(notifyChanged)
     ];
 
+    const respond = async (
+      requestId: string,
+      run: () => ResponsePayload | Promise<ResponsePayload>
+    ): Promise<void> => {
+      try {
+        post({ type: 'response', requestId, ok: true, data: await run() });
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        post({ type: 'response', requestId, ok: false, error });
+      }
+    };
+
+    // One column per call, so rows and queries do not wait for all columns
+    const getTableStats = async (table: string): Promise<TableStatsResponse> => {
+      const run = ++statsRun;
+      const start = performance.now();
+      const { tables, views } = await document.db.call('getSchema');
+      const info = [...tables, ...views].find((t) => t.name === table);
+      const columns: ColumnStats[] = [];
+      for (const column of info?.columns ?? []) {
+        if (run !== statsRun) throw new Error('A newer request replaced this one.');
+        columns.push(await document.db.call('getColumnStats', table, column.name));
+      }
+      return {
+        table,
+        totalRows: columns[0]?.totalRows ?? 0,
+        columns,
+        executionMs: Math.round((performance.now() - start) * 100) / 100
+      };
+    };
+
     const messageSub = webviewPanel.webview.onDidReceiveMessage(
       async (msg: WebviewToExtensionMessage) => {
+        const { db } = document;
         switch (msg.type) {
           case 'ready':
           case 'reload':
-            await loadAndInit();
-            return;
+            return loadAndInit();
+
+          case 'cancel':
+            return cancel();
 
           case 'saveQueryHistory':
-            await this.saveQueryHistory(document.uri, msg.history);
-            return;
+            return this.saveQueryHistory(document.uri, msg.history);
 
           case 'copyText':
             await vscode.env.clipboard.writeText(msg.text);
@@ -195,151 +237,37 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
             return;
 
           case 'getSchema':
-            try {
-              const schema = document.service.getSchema(msg.forceRefresh);
-              post({ type: 'response', requestId: msg.requestId, ok: true, data: schema });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () => db.call('getSchema', msg.forceRefresh));
 
           case 'getRows':
-            try {
-              const data = document.service.getRows(msg.payload);
-              post({ type: 'response', requestId: msg.requestId, ok: true, data });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () => db.call('getRows', msg.payload));
 
           case 'runQuery':
-            try {
-              const maxRows = msg.maxRows ?? this.getConfig().maxQueryRows;
-              const data = document.service.executeQuery(msg.sql, maxRows);
-              post({ type: 'response', requestId: msg.requestId, ok: true, data });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () =>
+              db.call('executeQuery', msg.sql, msg.maxRows ?? this.getConfig().maxQueryRows)
+            );
 
           case 'getTableStats':
-            try {
-              const data = document.service.getTableStats(msg.table);
-              post({ type: 'response', requestId: msg.requestId, ok: true, data });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () => getTableStats(msg.table));
 
           case 'getCellDetail':
-            try {
-              const data = document.service.getCellDetail(msg.payload);
-              post({ type: 'response', requestId: msg.requestId, ok: true, data });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () => db.call('getCellDetail', msg.payload));
 
-          case 'exportTable':
-            try {
-              const content = document.service.exportTable(msg.table, msg.format, {
-                sort: msg.sort,
-                search: msg.search,
-                filters: msg.filters
-              });
-              const defaultName = `${safeFileName(msg.table)}.${msg.format}`;
-              const savedPath = await this.saveExportFile(document.uri, defaultName, content, msg.format);
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: true,
-                data: { saved: Boolean(savedPath), path: savedPath }
-              });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
-
-          case 'exportQuery':
-            try {
-              const content = document.service.exportQuery(msg.sql, msg.format);
-              const defaultName = `query_result.${msg.format}`;
-              const savedPath = await this.saveExportFile(document.uri, defaultName, content, msg.format);
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: true,
-                data: { saved: Boolean(savedPath), path: savedPath }
-              });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+          case 'export':
+            return respond(msg.requestId, () => this.exportData(document, msg.request, msg.format, cancel));
 
           case 'exportSvg':
-            try {
-              const defaultName = `${safeFileName(msg.fileName)}.svg`;
-              const savedPath = await this.saveExportFile(
-                document.uri,
-                defaultName,
-                msg.svgContent,
-                'svg'
-              );
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: true,
-                data: { saved: Boolean(savedPath), path: savedPath }
-              });
-            } catch (err) {
-              post({
-                type: 'response',
-                requestId: msg.requestId,
-                ok: false,
-                error: err instanceof Error ? err.message : String(err)
-              });
-            }
-            return;
+            return respond(msg.requestId, () =>
+              this.saveFile(document.uri, msg.fileName, 'svg', 'SVG Images', (target) =>
+                vscode.workspace.fs.writeFile(target, new TextEncoder().encode(msg.svgContent))
+              )
+            );
         }
       }
     );
 
     webviewPanel.onDidDispose(() => {
+      closed = true;
       if (changeTimer) clearTimeout(changeTimer);
       watcher.dispose();
       for (const s of watchSubs) s.dispose();
@@ -347,29 +275,70 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     });
   }
 
-  private async saveExportFile(
+  private exportData(
+    document: SqliteDocument,
+    request: ExportRequest,
+    format: ExportFormat,
+    cancel: () => Promise<void>
+  ): Promise<SaveResult> {
+    const { fileFilter } = EXPORT_FORMATS[format];
+    const name = request.source === 'table' ? request.table : 'query_result';
+    return this.saveFile(document.uri, name, format, fileFilter, (target) =>
+      vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `Exporting ${path.basename(target.path)}…`,
+          cancellable: true
+        },
+        async (_progress, token) => {
+          token.onCancellationRequested(() => void cancel());
+          const throwIfCancelled = () => {
+            if (token.isCancellationRequested) throw new Error(CANCELLED);
+          };
+          // The worker writes a private temp file, so a failed export never leaves a half file
+          const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sqlite-viewer-'));
+          try {
+            throwIfCancelled();
+            const file = path.join(dir, 'export');
+            await document.db.call('exportToFile', request, format, file);
+            throwIfCancelled();
+            await vscode.workspace.fs.copy(vscode.Uri.file(file), target, { overwrite: true });
+          } finally {
+            // Windows keeps the file locked until the stopped worker is gone
+            await fs
+              .rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+              .catch(() => {});
+          }
+        }
+      )
+    );
+  }
+
+  private async saveFile(
     dbUri: vscode.Uri,
-    defaultName: string,
-    content: string,
-    ext: 'csv' | 'json' | 'svg'
-  ): Promise<string | undefined> {
-    const defaultUri = vscode.Uri.joinPath(dbUri, '..', defaultName);
-    const filterMap: Record<'csv' | 'json' | 'svg', Record<string, string[]>> = {
-      csv: { 'CSV Files': ['csv'] },
-      json: { 'JSON Files': ['json'] },
-      svg: { 'SVG Images': ['svg'] }
-    };
-
+    name: string,
+    extension: string,
+    fileFilter: string,
+    write: (target: vscode.Uri) => Thenable<void>
+  ): Promise<SaveResult> {
     const target = await vscode.window.showSaveDialog({
-      defaultUri,
-      filters: filterMap[ext],
-      saveLabel: `Export ${ext.toUpperCase()}`
+      defaultUri: vscode.Uri.joinPath(dbUri, '..', `${safeFileName(name)}.${extension}`),
+      filters: { [fileFilter]: [extension] },
+      saveLabel: 'Export'
     });
-    if (!target) return undefined;
-
-    await vscode.workspace.fs.writeFile(target, new TextEncoder().encode(content));
-    void vscode.window.showInformationMessage(`Exported to ${path.basename(target.fsPath || target.path)}`);
-    return target.fsPath || target.path;
+    if (!target) return { saved: false };
+    const fileName = path.basename(target.path);
+    try {
+      await write(target);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message !== CANCELLED) {
+        void vscode.window.showErrorMessage(`Could not export ${fileName}: ${message}`);
+      }
+      return { saved: false };
+    }
+    void vscode.window.showInformationMessage(`Exported to ${fileName}`);
+    return { saved: true, path: target.fsPath || target.path };
   }
 
   private buildWebviewHtml(webview: vscode.Webview, webviewRoot: vscode.Uri): string {

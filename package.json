@@ -101,9 +101,9 @@
         },
         "sqliteViewer.maxFileSizeMb": {
           "type": "number",
-          "default": 150,
+          "default": 500,
           "minimum": 10,
-          "maximum": 1024,
+          "maximum": 2048,
           "description": "Warn before loading SQLite files larger than this size (in MB) into memory."
         }
       }
@@ -115,7 +115,7 @@
     "build:webview": "vite build --config webview/vite.config.ts",
     "watch:ext": "node esbuild.mjs --watch",
     "dev:webview": "vite --config webview/vite.config.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tests/tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
     "test": "node scripts/runTests.mjs",
     "check": "node scripts/check.mjs",
     "prepare": "git config core.hooksPath .githooks || true",

@@ -41,6 +41,10 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
 - `v0.2.1`: restore replaced SQL, FK jump for BLOB and long text keys, and automatic publishing.
   - Releases run from **Actions → Publish** (`publish.yml`), not from a local tag. It uses Marketplace Trusted Publishing (OIDC, no stored token).
   - `scripts/smokeTest.mjs` drives the `.vsix` in a real VS Code. Every VS Code start on Ubuntu needs `--no-sandbox`, or it exits with no error.
+- `v0.2.2`: SQLite in a worker thread, cancel, exports without limits, light theme colours, CI on Linux, Windows and macOS.
+  - The inspector read a different row than the grid for indexed columns, because `SELECT v` used the index order.
+  - sql.js rounds integers over 2^53, unless it is asked for `bigint`.
+  - Exported SVG must have no `color-mix()` or CSS variables: other viewers can not read them.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external

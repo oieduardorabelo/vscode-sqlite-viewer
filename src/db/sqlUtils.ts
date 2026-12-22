@@ -332,7 +332,7 @@ export function buildWhereClause(
           if (parsed !== null) {
             clauses.push(`(${ident} = ? OR CAST(${ident} AS TEXT) = ?)`);
             params.push(parsed, rule.value);
-          } else if (isBlobLiteral(rule.value)) {
+          } else if (isBlobLiteral(rule.value) || isBigInteger(rule.value)) {
             clauses.push(`(${ident} = ? OR ${ident} = ${rule.value})`);
             params.push(rule.value);
           } else {
@@ -346,7 +346,7 @@ export function buildWhereClause(
           if (parsed !== null) {
             clauses.push(`(${ident} IS NULL OR (${ident} != ? AND CAST(${ident} AS TEXT) != ?))`);
             params.push(parsed, rule.value);
-          } else if (isBlobLiteral(rule.value)) {
+          } else if (isBlobLiteral(rule.value) || isBigInteger(rule.value)) {
             clauses.push(`(${ident} IS NULL OR (${ident} != ? AND ${ident} != ${rule.value}))`);
             params.push(rule.value);
           } else {
@@ -361,6 +361,10 @@ export function buildWhereClause(
         case 'lte': {
           const sqlOp =
             rule.op === 'gt' ? '>' : rule.op === 'gte' ? '>=' : rule.op === 'lt' ? '<' : '<=';
+          if (isBigInteger(rule.value)) {
+            clauses.push(`${ident} ${sqlOp} ${rule.value}`);
+            break;
+          }
           const parsed = maybeNumber(rule.value);
           clauses.push(`${ident} ${sqlOp} ?`);
           params.push(parsed !== null ? parsed : rule.value);
@@ -404,6 +408,14 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
+/**
+ * Integer that a JavaScript number would round, so it goes into the SQL text as digits.
+ * Not with a leading zero: that is text, and must not match the number.
+ */
+function isBigInteger(value: string): boolean {
+  return /^-?[1-9]\d*$/.test(value) && !Number.isSafeInteger(Number(value));
+}
+
 /** Strict check, because the value goes into the SQL text. */
 function isBlobLiteral(value: string): boolean {
   return /^x'(?:[0-9a-f]{2})+'$/i.test(value);
@@ -412,6 +424,7 @@ function isBlobLiteral(value: string): boolean {
 /** Value for an "equals" filter, or null when the grid cell does not hold the full value. */
 export function cellToFilterValue(cell: CellValue): string | null {
   if (typeof cell === 'number' || typeof cell === 'string') return String(cell);
+  if (cell?.kind === 'bigint') return cell.digits;
   if (cell?.kind === 'blob') {
     const hex = cell.hexPreview.replace(/ /g, '');
     return hex && hex.length === cell.byteLength * 2 ? `x'${hex}'` : null;
@@ -422,7 +435,7 @@ export function cellToFilterValue(cell: CellValue): string | null {
 /** Text like '001' is not the number 1, so equality must not match both. */
 function canonicalNumber(value: string): number | null {
   const num = maybeNumber(value);
-  return num !== null && String(num) === value.trim() ? num : null;
+  return num !== null && String(num) === value.trim() && !isBigInteger(value) ? num : null;
 }
 
 function maybeNumber(value: string): number | null {
@@ -509,6 +522,18 @@ export function bytesToHex(bytes: Uint8Array, maxBytes = bytes.length): string {
   return parts.join(' ');
 }
 
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase());
+
+export function blobLiteral(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += 8192) {
+    let part = '';
+    for (const byte of bytes.subarray(i, i + 8192)) part += HEX[byte];
+    parts.push(part);
+  }
+  return `x'${parts.join('')}'`;
+}
+
 export function bytesToHexDump(bytes: Uint8Array, maxBytes = 16384): string {
   const limit = Math.min(bytes.length, maxBytes);
   const lines: string[] = [];
@@ -536,57 +561,19 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64');
 }
 
-export function formatRawValueForCsv(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (value instanceof Uint8Array) {
-    return `x'${bytesToHex(value).replace(/ /g, '')}'`;
-  }
-  return String(value);
-}
-
-export function escapeCsvField(field: string): string {
-  if (field.includes('"') || field.includes(',') || field.includes('\n') || field.includes('\r')) {
-    return `"${field.replace(/"/g, '""')}"`;
-  }
-  return field;
-}
-
-export function formatCsv(columns: string[], rows: unknown[][]): string {
-  const lines: string[] = [];
-  lines.push(columns.map(escapeCsvField).join(','));
-  for (const row of rows) {
-    lines.push(row.map((cell) => escapeCsvField(formatRawValueForCsv(cell))).join(','));
-  }
-  return lines.join('\r\n');
-}
-
-export function formatJson(columns: string[], rows: unknown[][], pretty = true): string {
-  const objects = rows.map((row) => {
-    const obj: Record<string, unknown> = {};
-    for (let i = 0; i < columns.length; i++) {
-      const value = row[i];
-      if (value instanceof Uint8Array) {
-        obj[columns[i]] = {
-          __blob: true,
-          byteLength: value.byteLength,
-          hex: bytesToHex(value, 64).replace(/ /g, ''),
-          base64: value.byteLength <= 65536 ? bytesToBase64(value) : undefined
-        };
-      } else {
-        obj[columns[i]] = value ?? null;
-      }
+/** Makes repeated result names unique: id, id_2. Objects and sorting need one name per column. */
+export function uniqueNames(names: string[]): string[] {
+  const used = new Set(names);
+  const seen = new Set<string>();
+  return names.map((name) => {
+    let unique = name;
+    for (let n = 2; seen.has(unique); n++) {
+      const candidate = `${name}_${n}`;
+      if (!used.has(candidate) && !seen.has(candidate)) unique = candidate;
     }
-    return obj;
+    seen.add(unique);
+    return unique;
   });
-  return JSON.stringify(objects, null, pretty ? 2 : 0);
-}
-
-export function cellValueToDisplayFallback(value: CellValue): string {
-  if (value === null) return '';
-  if (typeof value === 'number') return String(value);
-  if (typeof value === 'string') return value;
-  if (value.kind === 'blob') return `[BLOB ${value.byteLength} bytes]`;
-  return value.preview;
 }
 
 export function safeFileName(name: string): string {

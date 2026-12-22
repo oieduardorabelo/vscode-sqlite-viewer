@@ -14,10 +14,12 @@ import type {
   SortSpec,
   TableInfo
 } from '@shared/db/types';
-import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
+import { isBigIntCell, isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 import {
+  cellToPlainString,
   formatBytes,
   formatNumber,
+  isNumericCell,
   looksLikeJson,
   shortType
 } from '../utils/format';
@@ -246,7 +248,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
   };
 
   const handleExport = async (format: ExportFormat) => {
-    await host.exportTable(tableInfo.name, format, { sort, search, filters });
+    await host.exportData({ source: 'table', table: tableInfo.name, sort, search, filters }, format);
   };
 
   const columnMetaMap = new Map(tableInfo.columns.map((c) => [c.name, c]));
@@ -594,7 +596,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                             <td
                               key={cIdx}
                               data-cell={`${rIdx}:${cIdx}`}
-                              className={`${typeof cell === 'number' ? 'cell-num' : ''} ${
+                              className={`${isNumericCell(cell) ? 'cell-num' : ''} ${
                                 isSelected ? 'cell-selected' : ''
                               }`}
                               style={w ? { maxWidth: w } : undefined}
@@ -827,8 +829,8 @@ export function renderCell(cell: CellValue): React.ReactNode {
   if (cell === null) {
     return <span className="cell-null">NULL</span>;
   }
-  if (typeof cell === 'number') {
-    return String(cell);
+  if (typeof cell === 'number' || isBigIntCell(cell)) {
+    return cellToPlainString(cell);
   }
   if (isBlobCell(cell)) {
     return (

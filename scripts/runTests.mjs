@@ -11,8 +11,12 @@ const testFiles = fs
 
 const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sqlite-viewer-tests-'));
 const builtFiles = [];
+// Tests of DbClient start the real worker
+const workerEntry = path.resolve('src/db/dbWorker.ts');
+const workerPath = path.join(outDir, 'dbWorker.cjs');
+fs.copyFileSync('node_modules/sql.js/dist/sql-wasm.wasm', path.join(outDir, 'sql-wasm.wasm'));
 
-for (const entry of testFiles) {
+for (const entry of [...testFiles, workerEntry]) {
   const outfile = path.join(outDir, path.basename(entry).replace(/\.ts$/, '.cjs'));
   await esbuild.build({
     entryPoints: [entry],
@@ -23,14 +27,15 @@ for (const entry of testFiles) {
     target: 'node18',
     external: ['sql.js']
   });
-  builtFiles.push(outfile);
+  if (entry !== workerEntry) builtFiles.push(outfile);
 }
 
 const result = spawnSync(process.execPath, ['--test', ...builtFiles], {
   stdio: 'inherit',
   env: {
     ...process.env,
-    NODE_PATH: path.resolve('node_modules')
+    NODE_PATH: path.resolve('node_modules'),
+    DB_WORKER_PATH: workerPath
   }
 });
 

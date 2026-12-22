@@ -4,12 +4,32 @@ import initSqlJs from 'sql.js';
 import { SqliteService } from '../src/db/sqliteService';
 import { getForeignKeyJump } from '../src/db/foreignKeys';
 import { buildSelectSql, buildWhereClause } from '../src/db/sqlUtils';
-import { isBlobCell, isTruncatedTextCell, type CellValue } from '../src/db/types';
+import { isBlobCell, isTruncatedTextCell, type CellValue, type ExportFormat, type ExportRequest } from '../src/db/types';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAK0lEQVR4nGNg+M8ABYwMDAwMjIyMjAwMDIyMjIyMDAYGDAYGDAYGAwAAAP//AwBGqQERAAAAAElFTkSuQmCC',
   'base64'
 );
+
+async function openSql(sql: string): Promise<SqliteService> {
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  db.run(sql);
+  const bytes = db.export();
+  db.close();
+  const service = new SqliteService();
+  await service.open(bytes, {
+    fileName: 'test.sqlite',
+    fileSizeBytes: bytes.byteLength,
+    hasWalFile: false,
+    walSizeBytes: 0
+  });
+  return service;
+}
+
+function exportText(service: SqliteService, request: ExportRequest, format: ExportFormat): string {
+  return [...service.exportChunks(request, format)].join('');
+}
 
 async function createTestDbBytes(): Promise<Uint8Array> {
   const SQL = await initSqlJs();
@@ -183,10 +203,8 @@ describe('SqliteService integration', () => {
   });
 
   it('computes column stats including median, nulls, distinct, and histograms', () => {
-    const stats = service.getTableStats('books');
-    assert.equal(stats.totalRows, 5);
-
-    const price = stats.columns.find((c) => c.name === 'price')!;
+    const price = service.getColumnStats('books', 'price');
+    assert.equal(price.totalRows, 5);
     assert.equal(price.inferredKind, 'numeric');
     assert.equal(price.nullCount, 1);
     assert.equal(price.nonNullCount, 4);
@@ -197,26 +215,137 @@ describe('SqliteService integration', () => {
     assert.equal(price.numeric?.sum, 100);
     assert.ok((price.numeric?.histogram.length ?? 0) >= 4);
 
-    const pages = stats.columns.find((c) => c.name === 'pages')!;
+    const pages = service.getColumnStats('books', 'pages');
     assert.equal(pages.numeric?.median, 300);
 
-    const title = stats.columns.find((c) => c.name === 'title')!;
+    const title = service.getColumnStats('books', 'title');
     assert.equal(title.inferredKind, 'text');
     assert.equal(title.distinctCount, 5);
     assert.ok((title.topValues.length ?? 0) === 5);
   });
 
   it('exports tables and queries to CSV and JSON', () => {
-    const csv = service.exportTable('kv_store', 'csv', {
-      sort: { column: 'k', direction: 'asc' }
-    });
+    const csv = exportText(
+      service,
+      { source: 'table', table: 'kv_store', sort: { column: 'k', direction: 'asc' } },
+      'csv'
+    );
     assert.equal(csv, 'k,v\r\nmode,readonly\r\nversion,1');
 
-    const json = JSON.parse(
-      service.exportQuery('SELECT id, title FROM books ORDER BY id LIMIT 2;', 'json')
+    const special = `SELECT 'hello, "world"' AS note, x'ABCD' AS raw, NULL AS empty`;
+    assert.equal(
+      exportText(service, { source: 'query', sql: special }, 'csv'),
+      'note,raw,empty\r\n"hello, ""world""",x\'ABCD\','
     );
-    assert.equal(json.length, 2);
-    assert.equal(json[0].title, 'Alpha Notes');
+    const [row] = JSON.parse(exportText(service, { source: 'query', sql: special }, 'json'));
+    assert.deepEqual(row, {
+      note: 'hello, "world"',
+      raw: { __blob: true, byteLength: 2, base64: 'q80=' },
+      empty: null
+    });
+
+    const none = { source: 'query', sql: 'SELECT id FROM books WHERE 0' } as const;
+    assert.deepEqual(JSON.parse(exportText(service, none, 'json')), []);
+  });
+
+  it('exports every row of a query, and both columns with the same name', () => {
+    const many = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000)
+      SELECT i FROM n`;
+    assert.equal(exportText(service, { source: 'query', sql: many }, 'csv').split('\r\n').length, 60001);
+
+    const join = 'SELECT a.id, b.id FROM authors a JOIN books b ON b.id = 5 WHERE a.id = 2';
+    assert.deepEqual(JSON.parse(exportText(service, { source: 'query', sql: join }, 'json')), [
+      { id: 2, id_2: 5 }
+    ]);
+    assert.deepEqual(service.executeQuery(join).columns, ['id', 'id_2']);
+  });
+
+  it('loads the full value of the same row that the grid shows', async () => {
+    // An index on "v" makes SQLite read "SELECT v" in index order, not in table order
+    const db = await openSql(`
+      CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);
+      CREATE INDEX t_v ON t(v);
+      INSERT INTO t (v) VALUES ('z'), ('a'), ('m');
+    `);
+    const { rows } = db.getRows({ table: 't', page: 1, pageSize: 10 });
+    rows.forEach((row, rowIndex) => {
+      const detail = db.getCellDetail({ source: 'table', table: 't', column: 'v', rowOffset: rowIndex });
+      assert.equal(detail.text, row[1]);
+    });
+    db.dispose();
+  });
+
+  it('keeps all digits of large integers', async () => {
+    const db = await openSql(`
+      CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+      INSERT INTO t (v) VALUES (9007199254740993), (-9223372036854775808), (7);
+    `);
+    const { rows } = db.getRows({ table: 't', page: 1, pageSize: 10 });
+    assert.deepEqual(rows.map((r) => r[1]), [
+      { kind: 'bigint', digits: '9007199254740993' },
+      { kind: 'bigint', digits: '-9223372036854775808' },
+      7
+    ]);
+    const found = db.getRows({
+      table: 't',
+      page: 1,
+      pageSize: 10,
+      filters: [{ column: 'v', id: 'f', op: 'equals', value: '9007199254740993' }]
+    });
+    assert.equal(found.filteredRows, 1);
+    const { numeric } = db.getColumnStats('t', 'v');
+    assert.deepEqual(numeric?.max, { kind: 'bigint', digits: '9007199254740993' });
+    assert.match(exportText(db, { source: 'table', table: 't' }, 'csv'), /9007199254740993/);
+    db.dispose();
+  });
+
+  it('has stats when the integer sum is too large for SQLite', async () => {
+    const db = await openSql(`
+      CREATE TABLE t (v INTEGER);
+      INSERT INTO t VALUES (9223372036854775807), (9223372036854775807);
+    `);
+    assert.ok(db.getColumnStats('t', 'v').numeric!.sum > 1.8e19);
+    db.dispose();
+  });
+
+  it('filters text with leading zeros exactly', async () => {
+    const db = await openSql(`
+      CREATE TABLE t (v TEXT);
+      INSERT INTO t VALUES ('09007199254740993'), ('9007199254740993');
+    `);
+    for (const value of ['09007199254740993', '9007199254740993']) {
+      const res = db.getRows({
+        table: 't',
+        page: 1,
+        pageSize: 10,
+        filters: [{ id: 'f', column: 'v', op: 'equals', value }]
+      });
+      assert.deepEqual(res.rows, [[value]]);
+    }
+    db.dispose();
+  });
+
+  it('exports text with unusual line breaks to JSON unchanged', () => {
+    const sql = "SELECT 'a' || char(8232) || 'b' || char(10) || 'c' AS v UNION ALL SELECT 'd'";
+    assert.deepEqual(JSON.parse(exportText(service, { source: 'query', sql }, 'json')), [
+      { v: 'a\u2028b\nc' },
+      { v: 'd' }
+    ]);
+  });
+
+  it('shows generated columns with their type', async () => {
+    const db = await openSql(`
+      CREATE TABLE t (a INTEGER, b INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL, c TEXT);
+      INSERT INTO t (a, c) VALUES (2, 'x');
+    `);
+    const { columns } = db.getSchema().tables[0];
+    assert.deepEqual(columns.map((c) => [c.name, c.type.split(' ')[0]]), [
+      ['a', 'INTEGER'],
+      ['b', 'INTEGER'],
+      ['c', 'TEXT']
+    ]);
+    assert.deepEqual(db.getRows({ table: 't', page: 1, pageSize: 1 }).rows, [[2, 4, 'x']]);
+    db.dispose();
   });
 
   it('resolves FK targets with implicit columns, other casing, composite keys, and missing parents', async () => {

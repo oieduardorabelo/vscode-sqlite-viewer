@@ -2,16 +2,20 @@ import type {
   CellDetailRequest,
   CellDetailResponse,
   ExportFormat,
-  FilterRule,
+  ExportRequest,
   QueryHistoryEntry,
   QueryResponse,
   RowsRequest,
   RowsResponse,
   SchemaSnapshot,
-  SortSpec,
   TableStatsResponse,
   ViewerConfig
 } from '../db/types';
+
+export interface SaveResult {
+  saved: boolean;
+  path?: string;
+}
 
 export type WebviewToExtensionMessage =
   | { type: 'ready' }
@@ -21,16 +25,8 @@ export type WebviewToExtensionMessage =
   | { type: 'runQuery'; requestId: string; sql: string; maxRows?: number }
   | { type: 'getTableStats'; requestId: string; table: string }
   | { type: 'getCellDetail'; requestId: string; payload: CellDetailRequest }
-  | {
-      type: 'exportTable';
-      requestId: string;
-      table: string;
-      format: ExportFormat;
-      sort?: SortSpec | null;
-      search?: string;
-      filters?: FilterRule[];
-    }
-  | { type: 'exportQuery'; requestId: string; sql: string; format: ExportFormat }
+  | { type: 'export'; requestId: string; request: ExportRequest; format: ExportFormat }
+  | { type: 'cancel' }
   | { type: 'exportSvg'; requestId: string; fileName: string; svgContent: string }
   | { type: 'saveQueryHistory'; history: QueryHistoryEntry[] }
   | { type: 'copyText'; text: string; label?: string };
@@ -53,4 +49,4 @@ export type ResponsePayload =
   | QueryResponse
   | TableStatsResponse
   | CellDetailResponse
-  | { saved: boolean; path?: string };
+  | SaveResult;

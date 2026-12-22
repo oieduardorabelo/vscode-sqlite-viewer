@@ -1,4 +1,4 @@
-import initSqlJs, { type Database, type SqlJsStatic, type SqlValue } from 'sql.js';
+import initSqlJs, { type Database, type SqlJsStatic, type SqlValue, type Statement } from 'sql.js';
 import {
   buildWhereClause,
   bytesToBase64,
@@ -6,13 +6,14 @@ import {
   bytesToHexDump,
   detectMimeFromBytes,
   escapeIdent,
-  formatCsv,
-  formatJson,
   splitSqlStatements,
+  uniqueNames,
   validateReadOnlySql
 } from './sqlUtils';
+import { EXPORT_FORMATS } from './exportFormats';
 import { resolveForeignKeyTargets } from './foreignKeys';
 import type {
+  BigIntCell,
   CellDetailRequest,
   CellDetailResponse,
   CellValue,
@@ -20,17 +21,18 @@ import type {
   ColumnStats,
   DbMetadata,
   ExportFormat,
+  ExportRequest,
   FilterRule,
   ForeignKeyInfo,
   IndexInfo,
   NumericHistogramBin,
   QueryResponse,
+  RawValue,
   RowsRequest,
   RowsResponse,
   SchemaSnapshot,
   SortSpec,
   TableInfo,
-  TableStatsResponse,
   TopValueItem,
   TriggerInfo
 } from './types';
@@ -56,9 +58,21 @@ async function getSqlModule(wasmBinary?: Uint8Array): Promise<SqlJsStatic> {
   return cachedSqlModule;
 }
 
-function serializeCell(value: SqlValue): CellValue {
-  if (value === null || value === undefined) return null;
+/** Reads the current row without rounding integers over 2^53. */
+function readRow(stmt: Statement): RawValue[] {
+  // The type package does not know the config argument yet
+  const typed = stmt as unknown as { get(params: null, config: { useBigInt: true }): RawValue[] };
+  return typed.get(null, { useBigInt: true }).map((value) => {
+    if (typeof value !== 'bigint') return value ?? null;
+    const num = Number(value);
+    return Number.isSafeInteger(num) ? num : value;
+  });
+}
+
+function serializeCell(value: RawValue): CellValue {
+  if (value === null) return null;
   if (typeof value === 'number') return value;
+  if (typeof value === 'bigint') return { kind: 'bigint', digits: value.toString() };
   if (typeof value === 'string') {
     if (value.length > MAX_GRID_TEXT_LENGTH) {
       return {
@@ -69,15 +83,12 @@ function serializeCell(value: SqlValue): CellValue {
     }
     return value;
   }
-  if (value instanceof Uint8Array) {
-    return {
-      kind: 'blob',
-      byteLength: value.byteLength,
-      hexPreview: bytesToHex(value, MAX_BLOB_PREVIEW_BYTES),
-      mime: detectMimeFromBytes(value)
-    };
-  }
-  return String(value);
+  return {
+    kind: 'blob',
+    byteLength: value.byteLength,
+    hexPreview: bytesToHex(value, MAX_BLOB_PREVIEW_BYTES),
+    mime: detectMimeFromBytes(value)
+  };
 }
 
 function nowMs(): number {
@@ -263,8 +274,10 @@ export class SqliteService {
           notnull: number;
           dflt_value: string | null;
           pk: number;
-        }>(`PRAGMA table_info(${escapeIdent(row.name)})`);
-        columns = colRows.map((c) => ({
+          hidden: number;
+        }>(`PRAGMA table_xinfo(${escapeIdent(row.name)})`);
+        // 1 is a hidden column of a virtual table. 2 and 3 are generated columns, which SELECT * returns
+        columns = colRows.filter((c) => Number(c.hidden) !== 1).map((c) => ({
           cid: Number(c.cid),
           name: c.name,
           type: c.type || 'ANY',
@@ -350,6 +363,25 @@ export class SqliteService {
     return found;
   }
 
+  /** All reads of one table view use this same SELECT, so row offsets always mean the same row. */
+  private buildTableSelect(
+    meta: TableInfo,
+    view: { sort?: SortSpec | null; search?: string; filters?: FilterRule[] }
+  ) {
+    const columnNames = meta.columns.map((c) => c.name);
+    const from = `FROM ${escapeIdent(meta.name)}`;
+    const where = buildWhereClause(columnNames, view.search, view.filters);
+    const orderSql =
+      view.sort && columnNames.includes(view.sort.column)
+        ? `ORDER BY ${escapeIdent(view.sort.column)} ${view.sort.direction === 'desc' ? 'DESC' : 'ASC'}`
+        : '';
+    return {
+      countSql: where.sql ? `SELECT COUNT(*) ${from} ${where.sql}` : null,
+      sql: `SELECT * ${from} ${where.sql} ${orderSql}`,
+      params: where.params
+    };
+  }
+
   getRows(req: RowsRequest): RowsResponse {
     const start = nowMs();
     const meta = this.getObjectMeta(req.table);
@@ -362,43 +394,24 @@ export class SqliteService {
         ? meta.rowCount
         : Number(this.querySingleValue<number>(`SELECT COUNT(*) FROM ${tableIdent}`) ?? 0);
 
-    const { sql: whereSql, params: whereParams } = buildWhereClause(
-      columnNames,
-      req.search,
-      req.filters
-    );
-
-    const filteredRows =
-      whereSql.length > 0
-        ? Number(
-            this.querySingleValue<number>(
-              `SELECT COUNT(*) FROM ${tableIdent} ${whereSql}`,
-              whereParams
-            ) ?? 0
-          )
-        : totalRows;
-
-    let orderSql = '';
-    if (req.sort && columnNames.includes(req.sort.column)) {
-      const dir = req.sort.direction === 'desc' ? 'DESC' : 'ASC';
-      orderSql = `ORDER BY ${escapeIdent(req.sort.column)} ${dir}`;
-    }
+    const select = this.buildTableSelect(meta, req);
+    const filteredRows = select.countSql
+      ? Number(this.querySingleValue<number>(select.countSql, select.params) ?? 0)
+      : totalRows;
 
     const pageSize = Math.max(1, Math.min(1000, Math.floor(req.pageSize || 100)));
     const page = Math.max(1, Math.floor(req.page || 1));
     const offset = (page - 1) * pageSize;
 
     const db = this.requireDb();
-    const stmt = db.prepare(
-      `SELECT * FROM ${tableIdent} ${whereSql} ${orderSql} LIMIT ? OFFSET ?`
-    );
+    const stmt = db.prepare(`${select.sql} LIMIT ? OFFSET ?`);
     const rows: CellValue[][] = [];
     let outColumns = columnNames;
     try {
-      stmt.bind([...whereParams, pageSize, offset]);
+      stmt.bind([...select.params, pageSize, offset]);
       outColumns = stmt.getColumnNames();
       while (stmt.step()) {
-        rows.push(stmt.get().map(serializeCell));
+        rows.push(readRow(stmt).map(serializeCell));
       }
     } finally {
       stmt.free();
@@ -439,7 +452,7 @@ export class SqliteService {
       const stmt = db.prepare(stmtSql);
       try {
         if (isLast) {
-          columns = stmt.getColumnNames();
+          columns = uniqueNames(stmt.getColumnNames());
           rows = [];
           truncated = false;
           while (stmt.step()) {
@@ -447,7 +460,7 @@ export class SqliteService {
               truncated = true;
               break;
             }
-            rows.push(stmt.get().map(serializeCell));
+            rows.push(readRow(stmt).map(serializeCell));
           }
         } else {
           while (stmt.step()) {
@@ -471,7 +484,7 @@ export class SqliteService {
 
   getCellDetail(req: CellDetailRequest): CellDetailResponse {
     const db = this.requireDb();
-    let rawValue: SqlValue = null;
+    let rawValue: RawValue = null;
 
     if (req.source === 'table') {
       const meta = this.getObjectMeta(req.table);
@@ -479,23 +492,12 @@ export class SqliteService {
       if (!columnNames.includes(req.column)) {
         throw new Error(`Column "${req.column}" does not exist on "${req.table}".`);
       }
-      const { sql: whereSql, params: whereParams } = buildWhereClause(
-        columnNames,
-        req.search,
-        req.filters
-      );
-      let orderSql = '';
-      if (req.sort && columnNames.includes(req.sort.column)) {
-        const dir = req.sort.direction === 'desc' ? 'DESC' : 'ASC';
-        orderSql = `ORDER BY ${escapeIdent(req.sort.column)} ${dir}`;
-      }
-      const stmt = db.prepare(
-        `SELECT ${escapeIdent(req.column)} FROM ${escapeIdent(meta.name)} ${whereSql} ${orderSql} LIMIT 1 OFFSET ?`
-      );
+      const select = this.buildTableSelect(meta, req);
+      const stmt = db.prepare(`${select.sql} LIMIT 1 OFFSET ?`);
       try {
-        stmt.bind([...whereParams, Math.max(0, Math.floor(req.rowOffset))]);
+        stmt.bind([...select.params, Math.max(0, Math.floor(req.rowOffset))]);
         if (stmt.step()) {
-          rawValue = stmt.get()[0];
+          rawValue = readRow(stmt)[stmt.getColumnNames().indexOf(req.column)] ?? null;
         }
       } finally {
         stmt.free();
@@ -508,7 +510,7 @@ export class SqliteService {
         let idx = 0;
         while (stmt.step()) {
           if (idx === req.rowIndex) {
-            const row = stmt.get();
+            const row = readRow(stmt);
             rawValue = row[req.columnIndex] ?? null;
             break;
           }
@@ -519,8 +521,11 @@ export class SqliteService {
       }
     }
 
-    if (rawValue === null || rawValue === undefined) {
+    if (rawValue === null) {
       return { kind: 'null', truncated: false };
+    }
+    if (typeof rawValue === 'bigint') {
+      return { kind: 'bigint', text: rawValue.toString(), truncated: false };
     }
     if (typeof rawValue === 'number') {
       return { kind: 'number', number: rawValue, truncated: false };
@@ -534,192 +539,197 @@ export class SqliteService {
         totalLength: rawValue.length
       };
     }
-    if (rawValue instanceof Uint8Array) {
-      const mime = detectMimeFromBytes(rawValue);
-      const isImage = Boolean(mime && mime.startsWith('image/'));
-      const truncated = rawValue.byteLength > MAX_BLOB_INSPECT_BYTES;
-      const slice = truncated ? rawValue.slice(0, MAX_BLOB_INSPECT_BYTES) : rawValue;
-      return {
-        kind: 'blob',
-        byteLength: rawValue.byteLength,
-        hex: bytesToHexDump(rawValue, 16384),
-        base64: isImage && rawValue.byteLength <= MAX_BLOB_INSPECT_BYTES ? bytesToBase64(slice) : undefined,
-        mime,
-        truncated
-      };
-    }
-    return { kind: 'text', text: String(rawValue), truncated: false };
+    const mime = detectMimeFromBytes(rawValue);
+    const isImage = Boolean(mime && mime.startsWith('image/'));
+    const truncated = rawValue.byteLength > MAX_BLOB_INSPECT_BYTES;
+    const slice = truncated ? rawValue.slice(0, MAX_BLOB_INSPECT_BYTES) : rawValue;
+    return {
+      kind: 'blob',
+      byteLength: rawValue.byteLength,
+      hex: bytesToHexDump(rawValue, 16384),
+      base64: isImage && rawValue.byteLength <= MAX_BLOB_INSPECT_BYTES ? bytesToBase64(slice) : undefined,
+      mime,
+      truncated
+    };
   }
 
-  getTableStats(table: string): TableStatsResponse {
-    const start = nowMs();
+  getColumnStats(table: string, column: string): ColumnStats {
     const meta = this.getObjectMeta(table);
+    const col = meta.columns.find((c) => c.name === column);
+    if (!col) throw new Error(`Column "${column}" does not exist on "${table}".`);
     const tableIdent = escapeIdent(meta.name);
     const totalRows =
+      meta.rowCount ??
       Number(this.querySingleValue<number>(`SELECT COUNT(*) FROM ${tableIdent}`) ?? 0);
+    const colIdent = escapeIdent(col.name);
+    const summaryRows = this.queryObjects<{
+      non_null: number;
+      distinct_cnt: number;
+      num_cnt: number;
+      txt_cnt: number;
+      blob_cnt: number;
+    }>(`
+      SELECT
+        COUNT(${colIdent}) AS non_null,
+        COUNT(DISTINCT ${colIdent}) AS distinct_cnt,
+        SUM(CASE WHEN typeof(${colIdent}) IN ('integer', 'real') THEN 1 ELSE 0 END) AS num_cnt,
+        SUM(CASE WHEN typeof(${colIdent}) = 'text' THEN 1 ELSE 0 END) AS txt_cnt,
+        SUM(CASE WHEN typeof(${colIdent}) = 'blob' THEN 1 ELSE 0 END) AS blob_cnt
+      FROM ${tableIdent}
+    `);
 
-    const columns: ColumnStats[] = meta.columns.map((col) => {
-      const colIdent = escapeIdent(col.name);
-      const summaryRows = this.queryObjects<{
-        non_null: number;
-        distinct_cnt: number;
-        num_cnt: number;
-        txt_cnt: number;
-        blob_cnt: number;
+    const summary = summaryRows[0] ?? {
+      non_null: 0,
+      distinct_cnt: 0,
+      num_cnt: 0,
+      txt_cnt: 0,
+      blob_cnt: 0
+    };
+
+    const nonNullCount = Number(summary.non_null ?? 0);
+    const nullCount = Math.max(0, totalRows - nonNullCount);
+    const nullPct = totalRows > 0 ? Math.round((nullCount / totalRows) * 1000) / 10 : 0;
+    const distinctCount = Number(summary.distinct_cnt ?? 0);
+    const numCnt = Number(summary.num_cnt ?? 0);
+    const txtCnt = Number(summary.txt_cnt ?? 0);
+    const blobCnt = Number(summary.blob_cnt ?? 0);
+
+    let inferredKind: ColumnStats['inferredKind'] = 'empty';
+    if (nonNullCount > 0) {
+      if (numCnt === nonNullCount) inferredKind = 'numeric';
+      else if (txtCnt === nonNullCount) inferredKind = 'text';
+      else if (blobCnt === nonNullCount) inferredKind = 'blob';
+      else inferredKind = 'mixed';
+    }
+
+    let numeric: ColumnStats['numeric'] | undefined;
+    if (inferredKind === 'numeric' || (numCnt > 0 && numCnt >= nonNullCount * 0.8)) {
+      const agg = this.queryObjects<{
+        min_val: number | null;
+        max_val: number | null;
+        avg_val: number | null;
+        sum_val: number | null;
       }>(`
         SELECT
-          COUNT(${colIdent}) AS non_null,
-          COUNT(DISTINCT ${colIdent}) AS distinct_cnt,
-          SUM(CASE WHEN typeof(${colIdent}) IN ('integer', 'real') THEN 1 ELSE 0 END) AS num_cnt,
-          SUM(CASE WHEN typeof(${colIdent}) = 'text' THEN 1 ELSE 0 END) AS txt_cnt,
-          SUM(CASE WHEN typeof(${colIdent}) = 'blob' THEN 1 ELSE 0 END) AS blob_cnt
+          MIN(${colIdent}) AS min_val,
+          MAX(${colIdent}) AS max_val,
+          AVG(${colIdent}) AS avg_val,
+          TOTAL(${colIdent}) AS sum_val
         FROM ${tableIdent}
-      `);
+        WHERE typeof(${colIdent}) IN ('integer', 'real')
+      `)[0];
 
-      const summary = summaryRows[0] ?? {
-        non_null: 0,
-        distinct_cnt: 0,
-        num_cnt: 0,
-        txt_cnt: 0,
-        blob_cnt: 0
-      };
+      if (agg && agg.min_val !== null && agg.max_val !== null) {
+        const onlyNumbers = `WHERE typeof(${colIdent}) IN ('integer', 'real')`;
+        const min = Number(agg.min_val);
+        const max = Number(agg.max_val);
+        const avg = Number(agg.avg_val ?? 0);
+        const sum = Number(agg.sum_val ?? 0);
 
-      const nonNullCount = Number(summary.non_null ?? 0);
-      const nullCount = Math.max(0, totalRows - nonNullCount);
-      const nullPct = totalRows > 0 ? Math.round((nullCount / totalRows) * 1000) / 10 : 0;
-      const distinctCount = Number(summary.distinct_cnt ?? 0);
-      const numCnt = Number(summary.num_cnt ?? 0);
-      const txtCnt = Number(summary.txt_cnt ?? 0);
-      const blobCnt = Number(summary.blob_cnt ?? 0);
-
-      let inferredKind: ColumnStats['inferredKind'] = 'empty';
-      if (nonNullCount > 0) {
-        if (numCnt === nonNullCount) inferredKind = 'numeric';
-        else if (txtCnt === nonNullCount) inferredKind = 'text';
-        else if (blobCnt === nonNullCount) inferredKind = 'blob';
-        else inferredKind = 'mixed';
-      }
-
-      let numeric: ColumnStats['numeric'] | undefined;
-      if (inferredKind === 'numeric' || (numCnt > 0 && numCnt >= nonNullCount * 0.8)) {
-        const agg = this.queryObjects<{
-          min_val: number | null;
-          max_val: number | null;
-          avg_val: number | null;
-          sum_val: number | null;
-        }>(`
-          SELECT
-            MIN(${colIdent}) AS min_val,
-            MAX(${colIdent}) AS max_val,
-            AVG(${colIdent}) AS avg_val,
-            SUM(${colIdent}) AS sum_val
-          FROM ${tableIdent}
-          WHERE typeof(${colIdent}) IN ('integer', 'real')
-        `)[0];
-
-        if (agg && agg.min_val !== null && agg.max_val !== null) {
-          const min = Number(agg.min_val);
-          const max = Number(agg.max_val);
-          const avg = Number(agg.avg_val ?? 0);
-          const sum = Number(agg.sum_val ?? 0);
-
-          // Sample/compute median using SQLite OFFSET on ordered numeric rows
-          const half = Math.floor(numCnt / 2);
-          let median = avg;
-          if (numCnt > 0) {
-            if (numCnt % 2 === 1) {
-              const m = this.querySingleValue<number>(
-                `SELECT ${colIdent} FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 1 OFFSET ?`,
-                [half]
-              );
-              median = Number(m ?? avg);
-            } else {
-              const pair = this.queryObjects<{ v: number }>(
-                `SELECT ${colIdent} AS v FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 2 OFFSET ?`,
-                [Math.max(0, half - 1)]
-              );
-              if (pair.length === 2) {
-                median = (Number(pair[0].v) + Number(pair[1].v)) / 2;
-              }
+        // Sample/compute median using SQLite OFFSET on ordered numeric rows
+        const half = Math.floor(numCnt / 2);
+        let median = avg;
+        if (numCnt > 0) {
+          if (numCnt % 2 === 1) {
+            const m = this.querySingleValue<number>(
+              `SELECT ${colIdent} FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 1 OFFSET ?`,
+              [half]
+            );
+            median = Number(m ?? avg);
+          } else {
+            const pair = this.queryObjects<{ v: number }>(
+              `SELECT ${colIdent} AS v FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 2 OFFSET ?`,
+              [Math.max(0, half - 1)]
+            );
+            if (pair.length === 2) {
+              median = (Number(pair[0].v) + Number(pair[1].v)) / 2;
             }
           }
-
-          const histogram = this.computeHistogram(tableIdent, colIdent, min, max, numCnt);
-          numeric = {
-            min: roundNum(min),
-            max: roundNum(max),
-            avg: roundNum(avg),
-            median: roundNum(median),
-            sum: roundNum(sum),
-            histogram
-          };
         }
-      }
 
-      let text: ColumnStats['text'] | undefined;
-      if (inferredKind === 'text' || txtCnt > 0) {
-        const lenAgg = this.queryObjects<{
-          min_len: number | null;
-          max_len: number | null;
-          avg_len: number | null;
-        }>(`
-          SELECT
-            MIN(LENGTH(${colIdent})) AS min_len,
-            MAX(LENGTH(${colIdent})) AS max_len,
-            AVG(LENGTH(${colIdent})) AS avg_len
-          FROM ${tableIdent}
-          WHERE typeof(${colIdent}) = 'text'
-        `)[0];
-        if (lenAgg && lenAgg.min_len !== null) {
-          text = {
-            minLength: Number(lenAgg.min_len),
-            maxLength: Number(lenAgg.max_len ?? 0),
-            avgLength: roundNum(Number(lenAgg.avg_len ?? 0))
-          };
-        }
+        const histogram = this.computeHistogram(tableIdent, colIdent, min, max, numCnt);
+        numeric = {
+          min: this.exactNumber(`SELECT MIN(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`),
+          max: this.exactNumber(`SELECT MAX(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`),
+          avg: roundNum(avg),
+          median: roundNum(median),
+          sum: roundNum(sum),
+          histogram
+        };
       }
+    }
 
-      const topValues: TopValueItem[] = [];
-      if (inferredKind !== 'blob' && nonNullCount > 0) {
-        const topRows = this.queryObjects<{ val: string | null; cnt: number }>(`
-          SELECT CAST(${colIdent} AS TEXT) AS val, COUNT(*) AS cnt
-          FROM ${tableIdent}
-          WHERE ${colIdent} IS NOT NULL
-          GROUP BY ${colIdent}
-          ORDER BY cnt DESC, val ASC
-          LIMIT 8
-        `);
-        for (const r of topRows) {
-          const cnt = Number(r.cnt ?? 0);
-          topValues.push({
-            value: (r.val ?? '').slice(0, 80),
-            count: cnt,
-            pct: nonNullCount > 0 ? Math.round((cnt / nonNullCount) * 1000) / 10 : 0
-          });
-        }
+    let text: ColumnStats['text'] | undefined;
+    if (inferredKind === 'text' || txtCnt > 0) {
+      const lenAgg = this.queryObjects<{
+        min_len: number | null;
+        max_len: number | null;
+        avg_len: number | null;
+      }>(`
+        SELECT
+          MIN(LENGTH(${colIdent})) AS min_len,
+          MAX(LENGTH(${colIdent})) AS max_len,
+          AVG(LENGTH(${colIdent})) AS avg_len
+        FROM ${tableIdent}
+        WHERE typeof(${colIdent}) = 'text'
+      `)[0];
+      if (lenAgg && lenAgg.min_len !== null) {
+        text = {
+          minLength: Number(lenAgg.min_len),
+          maxLength: Number(lenAgg.max_len ?? 0),
+          avgLength: roundNum(Number(lenAgg.avg_len ?? 0))
+        };
       }
+    }
 
-      return {
-        name: col.name,
-        type: col.type,
-        inferredKind,
-        totalRows,
-        nonNullCount,
-        nullCount,
-        nullPct,
-        distinctCount,
-        numeric,
-        text,
-        topValues
-      };
-    });
+    const topValues: TopValueItem[] = [];
+    if (inferredKind !== 'blob' && nonNullCount > 0) {
+      // Grouping sorts the whole column in memory, so skip it when every value is different
+      const isUnique = distinctCount === nonNullCount;
+      const topRows = this.queryObjects<{ val: string | null; cnt: number }>(`
+        SELECT CAST(${colIdent} AS TEXT) AS val, ${isUnique ? '1' : 'COUNT(*)'} AS cnt
+        FROM ${tableIdent}
+        WHERE ${colIdent} IS NOT NULL
+        ${isUnique ? '' : `GROUP BY ${colIdent}`}
+        ORDER BY cnt DESC, val ASC
+        LIMIT 8
+      `);
+      for (const r of topRows) {
+        const cnt = Number(r.cnt ?? 0);
+        topValues.push({
+          value: (r.val ?? '').slice(0, 80),
+          count: cnt,
+          pct: nonNullCount > 0 ? Math.round((cnt / nonNullCount) * 1000) / 10 : 0
+        });
+      }
+    }
 
     return {
-      table: meta.name,
+      name: col.name,
+      type: col.type,
+      inferredKind,
       totalRows,
-      columns,
-      executionMs: Math.round((nowMs() - start) * 100) / 100
+      nonNullCount,
+      nullCount,
+      nullPct,
+      distinctCount,
+      numeric,
+      text,
+      topValues
     };
+  }
+
+  private exactNumber(sql: string): number | BigIntCell {
+    const stmt = this.requireDb().prepare(sql);
+    try {
+      stmt.step();
+      const [value] = readRow(stmt);
+      return typeof value === 'bigint'
+        ? { kind: 'bigint', digits: value.toString() }
+        : roundNum(Number(value));
+    } finally {
+      stmt.free();
+    }
   }
 
   private computeHistogram(
@@ -770,60 +780,29 @@ export class SqliteService {
     });
   }
 
-  exportTable(
-    table: string,
-    format: ExportFormat,
-    options?: { sort?: SortSpec | null; search?: string; filters?: FilterRule[] }
-  ): string {
-    const meta = this.getObjectMeta(table);
-    const columnNames = meta.columns.map((c) => c.name);
-    const { sql: whereSql, params: whereParams } = buildWhereClause(
-      columnNames,
-      options?.search,
-      options?.filters
-    );
-
-    let orderSql = '';
-    if (options?.sort && columnNames.includes(options.sort.column)) {
-      const dir = options.sort.direction === 'desc' ? 'DESC' : 'ASC';
-      orderSql = `ORDER BY ${escapeIdent(options.sort.column)} ${dir}`;
+  *exportChunks(request: ExportRequest, format: ExportFormat): Generator<string> {
+    let sql: string;
+    let params: (string | number)[] = [];
+    if (request.source === 'table') {
+      ({ sql, params } = this.buildTableSelect(this.getObjectMeta(request.table), request));
+    } else {
+      const validation = validateReadOnlySql(request.sql);
+      if (!validation.ok) throw new Error(validation.error);
+      sql = validation.lastStatement;
     }
 
-    const db = this.requireDb();
-    const stmt = db.prepare(`SELECT * FROM ${escapeIdent(meta.name)} ${whereSql} ${orderSql}`);
-    const rows: SqlValue[][] = [];
-    let outColumns = columnNames;
+    const spec = EXPORT_FORMATS[format];
+    const stmt = this.requireDb().prepare(sql);
     try {
-      if (whereParams.length > 0) stmt.bind(whereParams);
-      outColumns = stmt.getColumnNames();
-      while (stmt.step()) {
-        rows.push(stmt.get());
-      }
+      if (params.length > 0) stmt.bind(params);
+      const columns = uniqueNames(stmt.getColumnNames());
+      yield spec.begin(columns);
+      let count = 0;
+      while (stmt.step()) yield spec.row(columns, readRow(stmt), count++);
+      yield spec.end(count);
     } finally {
       stmt.free();
     }
-
-    return format === 'csv' ? formatCsv(outColumns, rows) : formatJson(outColumns, rows, true);
-  }
-
-  exportQuery(sql: string, format: ExportFormat, maxRows = 50000): string {
-    const validation = validateReadOnlySql(sql);
-    if (!validation.ok) throw new Error(validation.error);
-
-    const db = this.requireDb();
-    const stmt = db.prepare(validation.lastStatement);
-    const rows: SqlValue[][] = [];
-    let columns: string[] = [];
-    try {
-      columns = stmt.getColumnNames();
-      while (stmt.step() && rows.length < maxRows) {
-        rows.push(stmt.get());
-      }
-    } finally {
-      stmt.free();
-    }
-
-    return format === 'csv' ? formatCsv(columns, rows) : formatJson(columns, rows, true);
   }
 }
 

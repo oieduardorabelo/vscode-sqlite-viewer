@@ -13,6 +13,7 @@ const EXPECTED_FILES = [
   'extension.vsixmanifest',
   'extension/LICENSE.txt',
   'extension/changelog.md',
+  'extension/dist/dbWorker.js',
   'extension/dist/extension.js',
   'extension/dist/sql-wasm.wasm',
   'extension/dist/webview/assets/index.css',

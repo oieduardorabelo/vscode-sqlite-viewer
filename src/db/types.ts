@@ -11,7 +11,20 @@ export interface TextCellTruncated {
   totalLength: number;
 }
 
-export type CellValue = null | number | string | BlobCell | TextCellTruncated;
+/** Integer over 2^53, which a JavaScript number would round. */
+export interface BigIntCell {
+  kind: 'bigint';
+  digits: string;
+}
+
+export type CellValue = null | number | string | BlobCell | TextCellTruncated | BigIntCell;
+
+/** Full value as read from SQLite. bigint is only used when a number would round it. */
+export type RawValue = null | number | bigint | string | Uint8Array;
+
+export function isBigIntCell(value: CellValue): value is BigIntCell {
+  return typeof value === 'object' && value !== null && value.kind === 'bigint';
+}
 
 export function isBlobCell(value: CellValue): value is BlobCell {
   return typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'blob';
@@ -177,8 +190,8 @@ export interface ColumnStats {
   nullPct: number;
   distinctCount: number;
   numeric?: {
-    min: number;
-    max: number;
+    min: number | BigIntCell;
+    max: number | BigIntCell;
     avg: number;
     median: number;
     sum: number;
@@ -217,7 +230,8 @@ export type CellDetailRequest =
     };
 
 export interface CellDetailResponse {
-  kind: 'null' | 'number' | 'text' | 'blob';
+  kind: 'null' | 'number' | 'bigint' | 'text' | 'blob';
+  /** Text, or all digits of a bigint. */
   text?: string;
   number?: number;
   byteLength?: number;
@@ -229,6 +243,16 @@ export interface CellDetailResponse {
 }
 
 export type ExportFormat = 'csv' | 'json';
+
+export type ExportRequest =
+  | {
+      source: 'table';
+      table: string;
+      sort?: SortSpec | null;
+      search?: string;
+      filters?: FilterRule[];
+    }
+  | { source: 'query'; sql: string };
 
 export interface QueryHistoryEntry {
   id: string;

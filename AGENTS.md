@@ -22,7 +22,7 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 2. For a new UI feature, add a step to `scripts/smokeTest.mjs`.
 3. Write user-facing changes under `## Unreleased` in `CHANGELOG.md`, in simple English.
 4. Update `README.md` for new features, shortcuts, or settings. Take new screenshots if the UI in them changed.
-5. Push, and wait for CI to be green on both VS Code versions.
+5. Push, and wait for CI to be green on Linux, Windows and macOS.
 
 ## Ask the owner first
 
@@ -36,6 +36,8 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 
 - **Grid cells can be previews.** Text over 2,000 characters and BLOBs are cut in `CellValue`. Load the full value before you copy, compare, or filter (`webview/src/utils/copyRow.ts`).
 - **Rows and query can be out of sync.** New filters are set before new rows arrive. Use the query stored with the loaded rows.
+- **Row offsets need the same SQL.** SQLite can return `SELECT v` in another order than `SELECT *`. Build every read of a table view with `buildTableSelect`.
+- **SQLite runs in a worker** (`src/db/dbWorker.ts`). Never call `SqliteService` from the extension host, it blocks VS Code.
 - **Foreign keys** can have no target column, other casing, many columns, or a missing parent. Use `src/db/foreignKeys.ts`, not raw PRAGMA data.
 - **VS Code also gets webview keys.** Call `stopPropagation()` for a shortcut that VS Code uses too, such as `Cmd+Shift+C`.
 - **SQL text from values:** use bound parameters, or `buildSelectSql` when the user must see the SQL.

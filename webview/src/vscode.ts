@@ -2,17 +2,17 @@ import type {
   CellDetailRequest,
   CellDetailResponse,
   ExportFormat,
-  FilterRule,
+  ExportRequest,
   QueryHistoryEntry,
   QueryResponse,
   RowsRequest,
   RowsResponse,
   SchemaSnapshot,
-  SortSpec,
   TableStatsResponse
 } from '@shared/db/types';
 import type {
   ExtensionToWebviewMessage,
+  SaveResult,
   WebviewToExtensionMessage
 } from '@shared/protocol/messages';
 
@@ -25,6 +25,7 @@ interface VsCodeApi {
 declare function acquireVsCodeApi(): VsCodeApi;
 
 type PendingRequest = {
+  type: WebviewToExtensionMessage['type'];
   resolve: (data: unknown) => void;
   reject: (err: Error) => void;
 };
@@ -33,6 +34,7 @@ class HostBridge {
   private readonly api: VsCodeApi | null;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly listeners = new Set<(msg: ExtensionToWebviewMessage) => void>();
+  private readonly busyListeners = new Set<() => void>();
   private counter = 0;
 
   constructor() {
@@ -44,6 +46,7 @@ class HostBridge {
         const entry = this.pending.get(msg.requestId);
         if (entry) {
           this.pending.delete(msg.requestId);
+          this.busyListeners.forEach((notify) => notify());
           if (msg.ok) {
             entry.resolve(msg.data);
           } else {
@@ -63,6 +66,15 @@ class HostBridge {
     return () => this.listeners.delete(listener);
   }
 
+  subscribeBusy = (listener: () => void): (() => void) => {
+    this.busyListeners.add(listener);
+    return () => this.busyListeners.delete(listener);
+  };
+
+  /** Exports have their own progress message with a Cancel button. */
+  isBusy = (): boolean =>
+    [...this.pending.values()].some(({ type }) => type !== 'export' && type !== 'exportSvg');
+
   post(msg: WebviewToExtensionMessage): void {
     this.api?.postMessage(msg);
   }
@@ -73,11 +85,14 @@ class HostBridge {
     }
     const requestId = `req_${++this.counter}_${Date.now()}`;
     return new Promise<T>((resolve, reject) => {
+      const message = build(requestId);
       this.pending.set(requestId, {
+        type: message.type,
         resolve: (data) => resolve(data as T),
         reject
       });
-      this.api!.postMessage(build(requestId));
+      this.busyListeners.forEach((notify) => notify());
+      this.api!.postMessage(message);
     });
   }
 
@@ -141,32 +156,16 @@ class HostBridge {
     }));
   }
 
-  exportTable(
-    table: string,
-    format: ExportFormat,
-    options?: { sort?: SortSpec | null; search?: string; filters?: FilterRule[] }
-  ): Promise<{ saved: boolean; path?: string }> {
-    return this.request((requestId) => ({
-      type: 'exportTable',
-      requestId,
-      table,
-      format,
-      sort: options?.sort,
-      search: options?.search,
-      filters: options?.filters
-    }));
+  /** Stops everything that runs on the database, and opens it again. */
+  cancel(): void {
+    this.post({ type: 'cancel' });
   }
 
-  exportQuery(sql: string, format: ExportFormat): Promise<{ saved: boolean; path?: string }> {
-    return this.request((requestId) => ({
-      type: 'exportQuery',
-      requestId,
-      sql,
-      format
-    }));
+  exportData(request: ExportRequest, format: ExportFormat): Promise<SaveResult> {
+    return this.request((requestId) => ({ type: 'export', requestId, request, format }));
   }
 
-  exportSvg(fileName: string, svgContent: string): Promise<{ saved: boolean; path?: string }> {
+  exportSvg(fileName: string, svgContent: string): Promise<SaveResult> {
     return this.request((requestId) => ({
       type: 'exportSvg',
       requestId,

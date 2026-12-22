@@ -9,9 +9,11 @@ import type {
 } from '@shared/db/types';
 import {
   cellToPlainString,
+  compareNumericCells,
   formatNumber,
   formatRelativeTime,
-  formatSqlBasic
+  formatSqlBasic,
+  isNumericCell
 } from '../utils/format';
 import { host } from '../vscode';
 import { renderCell } from './DataGrid';
@@ -145,7 +147,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
 
   const handleExport = async (format: ExportFormat) => {
     if (!executedSql) return;
-    await host.exportQuery(executedSql, format);
+    await host.exportData({ source: 'query', sql: executedSql }, format);
   };
 
   const displayRows = useMemo(() => {
@@ -169,7 +171,9 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
           if (av === null && bv === null) return 0;
           if (av === null) return 1;
           if (bv === null) return -1;
-          if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * factor;
+          if (isNumericCell(av) && isNumericCell(bv)) {
+            return compareNumericCells(av, bv) * factor;
+          }
           return cellToPlainString(av).localeCompare(cellToPlainString(bv)) * factor;
         });
       }
@@ -231,6 +235,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
               <IconPlay />
               <span>{running ? 'Running…' : 'Run'}</span>
             </button>
+
             <button
               type="button"
               className="btn"
@@ -396,7 +401,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                       return (
                         <td
                           key={cIdx}
-                          className={`${typeof cell === 'number' ? 'cell-num' : ''} ${
+                          className={`${isNumericCell(cell) ? 'cell-num' : ''} ${
                             selectedCellKey === key ? 'cell-selected' : ''
                           }`}
                           onClick={() =>

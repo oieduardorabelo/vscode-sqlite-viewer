@@ -38,6 +38,16 @@
   --radius-lg: 8px;
 }
 
+/* The same colours, dark enough to read on a white background */
+body.vscode-light,
+body.vscode-high-contrast-light {
+  --success: #1a7f37;
+  --pk-color: #8a5d00;
+  --fk-color: #0969da;
+  --blob-color: #8250df;
+  --num-color: #0550ae;
+}
+
 *,
 *::before,
 *::after {
@@ -151,9 +161,9 @@ textarea {
 }
 
 .pill-readonly {
-  background: rgba(63, 185, 80, 0.16);
+  background: color-mix(in srgb, var(--success) 16%, transparent);
   color: var(--success);
-  border: 1px solid rgba(63, 185, 80, 0.35);
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
 }
 
 .pill-muted {
@@ -165,21 +175,21 @@ textarea {
 }
 
 .pill-pk {
-  background: rgba(227, 179, 65, 0.18);
+  background: color-mix(in srgb, var(--pk-color) 18%, transparent);
   color: var(--pk-color);
   font-size: 9px;
   padding: 0 4px;
 }
 
 .pill-fk {
-  background: rgba(88, 166, 255, 0.18);
+  background: color-mix(in srgb, var(--fk-color) 18%, transparent);
   color: var(--fk-color);
   font-size: 9px;
   padding: 0 4px;
 }
 
 .pill-unique {
-  background: rgba(210, 168, 255, 0.18);
+  background: color-mix(in srgb, var(--blob-color) 18%, transparent);
   color: var(--blob-color);
   font-size: 9px;
   padding: 0 4px;
@@ -614,8 +624,8 @@ textarea {
   gap: 5px;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(88, 166, 255, 0.14);
-  border: 1px solid rgba(88, 166, 255, 0.35);
+  background: color-mix(in srgb, var(--fk-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fk-color) 35%, transparent);
   font-size: 11.5px;
 }
 
@@ -672,8 +682,8 @@ textarea {
   padding: 0 4px;
   height: 16px;
   border-radius: 3px;
-  border: 1px solid rgba(88, 166, 255, 0.45);
-  background: rgba(88, 166, 255, 0.16);
+  border: 1px solid color-mix(in srgb, var(--fk-color) 45%, transparent);
+  background: color-mix(in srgb, var(--fk-color) 16%, transparent);
   color: var(--fk-color);
   font-size: 10px;
   font-weight: 600;
@@ -689,7 +699,7 @@ textarea {
 }
 
 .fk-jump-btn:hover {
-  background: rgba(88, 166, 255, 0.34);
+  background: color-mix(in srgb, var(--fk-color) 34%, transparent);
 }
 
 .data-table {
@@ -822,7 +832,7 @@ textarea {
   gap: 5px;
   padding: 1px 6px;
   border-radius: 3px;
-  background: rgba(210, 168, 255, 0.14);
+  background: color-mix(in srgb, var(--blob-color) 14%, transparent);
   color: var(--blob-color);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -833,7 +843,7 @@ textarea {
   padding: 0 4px;
   margin-right: 4px;
   border-radius: 3px;
-  background: rgba(63, 185, 80, 0.15);
+  background: color-mix(in srgb, var(--success) 15%, transparent);
   color: var(--success);
   font-size: 9.5px;
   font-family: var(--font-mono);
@@ -1382,6 +1392,11 @@ textarea {
   border-top-color: var(--accent);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
+}
+
+.spinner-sm {
+  width: 10px;
+  height: 10px;
 }
 
 @keyframes spin {

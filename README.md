@@ -78,7 +78,22 @@ To build it yourself, see [Development](#development).
 |---|---|---|
 | `sqliteViewer.defaultPageSize` | `100` | Default rows per page (`25`, `50`, `100`, `250`, `500`) |
 | `sqliteViewer.maxQueryRows` | `5000` | Maximum rows returned for custom SQL queries |
-| `sqliteViewer.maxFileSizeMb` | `150` | Prompt before loading SQLite files larger than this into memory |
+| `sqliteViewer.maxFileSizeMb` | `500` | Ask before loading SQLite files larger than this into memory |
+
+### Large Files
+
+The whole file is loaded into memory. These times are from an Apple Silicon Mac with a local file, and one table that holds most of the data:
+
+| File | Rows | Open | Show or sort a page | Search all rows | Stats of all columns | Export to CSV |
+|---|---|---|---|---|---|---|
+| 45 MB | 0.2 million | under 0.1 s | under 0.1 s | 0.2 s | 1 s | 0.3 s |
+| 134 MB | 0.6 million | under 0.1 s | 0.1 s | 0.5 s | 4 s | 0.7 s |
+| 444 MB | 2.1 million | 0.1 s | 0.2 s | 1.5 s | 15 s | 2.5 s |
+| 1.8 GB | 8.8 million | 0.5 s | 0.6 s | 6 s | 70 s | 10 s |
+
+- Files of **2 GB or more** do not open.
+- Memory: about 2 times the file size after opening. Stats of a big table can need 8 times the file size. Close the tab to free it.
+- SQLite runs in its own thread, so VS Code stays fast, and anything that takes long has a **Cancel** button.
 
 ## Development
 

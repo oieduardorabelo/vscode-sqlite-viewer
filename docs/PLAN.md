@@ -16,7 +16,8 @@ Build a complete, polished, zero-native-dependency VS Code extension for visuali
 │         ├─ Nonce-secured Webview HTML + CSP              │
 │         ├─ Message Router (typed protocol)               │
 │         ├─ Save Dialog for CSV/JSON/SVG exports          │
-│         └─ SqliteService (sql.js WASM wrapper)           │
+│         └─ DbClient (one worker per file, cancel)        │
+│            └─ dbWorker thread: SqliteService (sql.js)    │
 │              ├─ In-memory DB snapshot                    │
 │              ├─ Schema introspection & DB PRAGMAs        │
 │              ├─ Parameterized query/filter/sort/paging   │
@@ -78,3 +79,30 @@ Build a complete, polished, zero-native-dependency VS Code extension for visuali
 5. **Query Editor, Inspector & Export** — `CellInspector` (JSON/text/hex/image), `QueryEditor` (run, history, snippets, format), `ExportMenu` (CSV/JSON).
 6. **ER Diagram & Stats Charts** — `ErDiagram` (auto-layout, drag/pan/zoom, SVG export), `StatsPanel` (column stats, histograms, bars, chart builder).
 7. **Testing, Sample DB, Verification & Polish** — Unit/integration tests, `samples/demo.sqlite` generator + fixture, typecheck, production build, packaging verification.
+
+## Roadmap to 1.0
+
+Status: `todo`, `doing`, `done` (published and seen live).
+
+| Version | Content | Done when | Status |
+|---|---|---|---|
+| 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | doing |
+| 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | todo |
+| 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | todo |
+| 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | todo |
+| 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | todo |
+
+Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
+
+### Needs the owner
+
+- Nothing yet.
+
+### Measurements and decisions
+
+**0.2.2**
+
+- Old code ran SQLite in the extension host: stats of a 444 MB file blocked VS Code for 17 s, JSON export failed (`Invalid string length`), and an endless query needed a restart. Now SQLite runs in a worker thread (`src/db/dbWorker.ts`), and the longest block of the host is 3 ms at every size.
+- Cancel stops the worker and opens the file again (0.06 s at 444 MB, 1 s at 1.8 GB). sql.js has no way to interrupt a query.
+- Times per size are in the README. Peak memory with stats: 0.6 GB (45 MB file), 1.3 GB (134 MB), 3.7 GB (444 MB), 13 GB (1.8 GB). Most of it is `COUNT(DISTINCT)`.
+- Exports go to a temp file in chunks, then to the target, so a failed export leaves no half file.

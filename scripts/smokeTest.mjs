@@ -1,5 +1,6 @@
 // Installs the .vsix in a real VS Code with an empty profile, and drives the webview over the DevTools protocol.
 // Usage: node scripts/smokeTest.mjs [file.vsix], default is the .vsix of the current version
+// SMOKE_SCREENSHOTS=folder saves a picture of each view in the light theme.
 // VSCODE_VERSION picks the version to download, VSCODE_PATH uses an installed one.
 import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath } from '@vscode/test-electron';
 import assert from 'node:assert/strict';
@@ -9,7 +10,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-const TIMEOUT_MS = 45_000;
+const TIMEOUT_MS = 90_000;
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const vsix = path.resolve(process.argv[2] ?? `${pkg.name}-${pkg.version}.vsix`);
 assert.ok(fs.existsSync(vsix), `${vsix} does not exist. Run: npm run check`);
@@ -85,13 +86,21 @@ const profile = [
   `--user-data-dir=${path.join(tmp, 'user')}`,
   `--extensions-dir=${path.join(tmp, 'ext')}`
 ];
+// On Windows the CLI is a .cmd file, which only starts in a shell
+const shell = process.platform === 'win32';
+const quote = (text) => (shell ? `"${text}"` : text);
 const cli = (...args) =>
-  execFileSync(resolveCliPathFromVSCodeExecutablePath(executable), [...profile, ...args], {
-    env,
-    stdio: 'inherit',
-    timeout: TIMEOUT_MS
-  });
-cli('--install-extension', vsix);
+  execFileSync(
+    quote(resolveCliPathFromVSCodeExecutablePath(executable)),
+    [...profile, ...args].map(quote),
+    { env, shell, stdio: 'inherit', timeout: TIMEOUT_MS }
+  );
+try {
+  cli('--install-extension', vsix);
+} catch (err) {
+  fs.rmSync(tmp, { recursive: true, force: true });
+  throw err;
+}
 const log = fs.openSync(path.join(tmp, 'vscode.log'), 'w');
 const vscode = spawn(
   executable,
@@ -107,6 +116,7 @@ const vscode = spawn(
   ],
   { env, stdio: ['ignore', log, log] }
 );
+fs.closeSync(log);
 let stopped = null;
 const exited = new Promise((resolve) => {
   vscode.once('exit', (code, signal) => resolve((stopped = `VS Code exited (${code ?? signal})`)));
@@ -153,6 +163,27 @@ async function until(label, body, { inPage = false, limitMs = Infinity } = {}) {
 const selectTable = (name) =>
   `const item = all('.sidebar *').find((e) => !e.children.length && e.textContent.trim() === '${name}');
    item?.click(); return Boolean(item);`;
+const typeSql = (sql) => `
+  const box = doc.querySelector('.sql-textarea');
+  if (!box) { button('SQL')?.click(); return false; }
+  const win = doc.defaultView;
+  Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set.call(box, ${JSON.stringify(sql)});
+  box.dispatchEvent(new win.Event('input', { bubbles: true }));
+  return true;`;
+const ENDLESS_SQL =
+  'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n;';
+
+const screenshots = process.env.SMOKE_SCREENSHOTS;
+async function showView(name, ready) {
+  await until(`${name} view shows in the light theme`, `
+    if (!doc.body.classList.contains('vscode-light')) return false;
+    if (${ready}) return true;
+    button('${name}')?.click(); return false;`);
+  if (!screenshots) return;
+  await sleep(500);
+  fs.mkdirSync(screenshots, { recursive: true });
+  await saveScreenshot(path.join(screenshots, `${name.replace(/\W+/g, '-')}.png`));
+}
 const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent === '${name}'`;
 
 /**
@@ -187,19 +218,27 @@ try {
     'jump shows one parent row',
     `return ${heading('customers')} && all('.data-table tbody tr').length === 1;`
   );
-  await until('types a query in the SQL editor', `
-    const box = doc.querySelector('.sql-textarea');
-    if (!box) { button('SQL')?.click(); return false; }
-    const win = doc.defaultView;
-    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set.call(box, 'SELECT 42;');
-    box.dispatchEvent(new win.Event('input', { bubbles: true }));
-    return true;`);
+  await until('types a query that never ends', typeSql(ENDLESS_SQL));
+  await until('runs it', `button('Run')?.click(); return Boolean(button('Cancel'));`);
+  await until('cancels it', `button('Cancel').click(); return true;`);
+  await until('says it was cancelled', `return Boolean(button('Run')) && doc.body.textContent.includes('Cancelled');`);
+  await until('types a query in the SQL editor', typeSql('SELECT 42;'));
+  await until('runs a query after the cancel', `
+    if (all('.data-table tbody td').some((td) => td.textContent.trim() === '42')) return true;
+    button('Run')?.click(); return false;`);
   await until('Open in SQL replaces it', `
     if (doc.querySelector('.sql-textarea')?.value.includes('FROM "customers"')) return true;
     (button('Open in SQL') ?? button('Data'))?.click(); return false;`);
   await until('Restore brings it back', `
     if (doc.querySelector('.sql-textarea')?.value === 'SELECT 42;') return true;
     button('Restore my SQL')?.click(); return false;`);
+  const settings = path.join(tmp, 'user', 'User', 'settings.json');
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, JSON.stringify({ 'workbench.colorTheme': 'Default Light Modern' }));
+  await showView('SQL', `doc.querySelector('.sql-textarea')`);
+  await showView('Data', `all('.data-table tbody tr').length > 0`);
+  await showView('ER Diagram', `doc.querySelector('.er-view svg g[data-viewport]')`);
+  await showView('Stats & Charts', `all('.stats-grid > *').length > 0`);
 } catch (err) {
   failed = true;
   console.error(err.message);
@@ -209,6 +248,11 @@ try {
   vscode.kill();
   await Promise.race([exited, sleep(5000)]);
   if (!stopped) vscode.kill('SIGKILL');
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  try {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  } catch (err) {
+    // Windows can keep files locked for a while. That is not a failed test
+    console.error(`Could not delete ${tmp}: ${err.message}`);
+  }
 }
 process.exit(failed ? 1 : 0);

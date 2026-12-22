@@ -212,13 +212,24 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
     const g = clone.querySelector('g[data-viewport]');
     if (g) g.removeAttribute('transform');
 
-    // Add solid dark background for standalone viewing
+    // The file has no theme variables, so write the colours that are on the screen now
+    const originals = svgRef.current.querySelectorAll('*');
+    clone.querySelectorAll('*').forEach((el, i) => {
+      const style = getComputedStyle(originals[i]);
+      for (const name of ['fill', 'stroke', 'font-family']) {
+        if (el.hasAttribute(name) || name === 'font-family') {
+          el.setAttribute(name, style.getPropertyValue(name));
+        }
+      }
+    });
+
+    // Background, so the file is readable in any viewer
     const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     bg.setAttribute('x', String(minX - pad));
     bg.setAttribute('y', String(minY - pad));
     bg.setAttribute('width', String(w));
     bg.setAttribute('height', String(h));
-    bg.setAttribute('fill', '#181a1f');
+    bg.setAttribute('fill', getComputedStyle(document.body).backgroundColor);
     clone.insertBefore(bg, clone.firstChild);
 
     await host.exportSvg(`${schema.metadata.fileName.replace(/\.[^.]+$/, '')}_er`, clone.outerHTML);
@@ -350,7 +361,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 8 5 L 0 9 z" fill="#58a6ff" />
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--fk-color)" />
             </marker>
             <marker
               id="er-arrow-muted"
@@ -361,7 +372,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 8 5 L 0 9 z" fill="#6e7681" />
+              <path d="M 0 1 L 8 5 L 0 9 z" fill="var(--fg-muted)" />
             </marker>
             <marker
               id="er-many"
@@ -372,7 +383,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
               markerHeight="7"
               orient="auto"
             >
-              <path d="M 9 1 L 2 5 L 9 9" fill="none" stroke="#58a6ff" strokeWidth="1.4" />
+              <path d="M 9 1 L 2 5 L 9 9" fill="none" stroke="var(--fk-color)" strokeWidth="1.4" />
             </marker>
           </defs>
 
@@ -416,7 +427,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                   key={edge.key}
                   d={pathD}
                   fill="none"
-                  stroke={isActive ? '#58a6ff' : '#6e7681'}
+                  stroke={isActive ? 'var(--fk-color)' : 'var(--fg-muted)'}
                   strokeWidth={isActive ? 2.2 : 1.4}
                   strokeOpacity={dimmed ? 0.18 : isActive ? 0.98 : 0.7}
                   markerStart={isActive ? 'url(#er-many)' : undefined}
@@ -480,36 +491,21 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                     width={pos.width}
                     height={pos.height}
                     rx={7}
-                    fill="var(--vscode-editorWidget-background, #21252b)"
+                    fill="var(--bg-panel)"
                     stroke={
                       isHovered || isSelected
-                        ? '#58a6ff'
+                        ? 'var(--fk-color)'
                         : table.type === 'view'
-                          ? '#d2a8ff'
+                          ? 'var(--blob-color)'
                           : 'rgba(139, 148, 158, 0.35)'
                     }
                     strokeWidth={isHovered || isSelected ? 1.8 : 1}
                   />
                   {/* Header background */}
-                  <rect
-                    width={pos.width}
-                    height={ER_HEADER_HEIGHT}
-                    rx={7}
-                    fill={
-                      table.type === 'view'
-                        ? 'rgba(210, 168, 255, 0.14)'
-                        : 'rgba(88, 166, 255, 0.13)'
-                    }
-                  />
-                  <rect
-                    y={ER_HEADER_HEIGHT - 7}
-                    width={pos.width}
-                    height={7}
-                    fill={
-                      table.type === 'view'
-                        ? 'rgba(210, 168, 255, 0.14)'
-                        : 'rgba(88, 166, 255, 0.13)'
-                    }
+                  <path
+                    d={`M 0 ${ER_HEADER_HEIGHT} V 7 Q 0 0 7 0 H ${pos.width - 7} Q ${pos.width} 0 ${pos.width} 7 V ${ER_HEADER_HEIGHT} Z`}
+                    fill={table.type === 'view' ? 'var(--blob-color)' : 'var(--fk-color)'}
+                    fillOpacity={0.14}
                   />
                   <line
                     x1={0}
@@ -525,7 +521,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                     y={21}
                     fontSize={12.5}
                     fontWeight={600}
-                    fill="var(--vscode-editor-foreground, #e6edf3)"
+                    fill="var(--fg)"
                     fontFamily="var(--vscode-font-family, system-ui, sans-serif)"
                   >
                     {table.name.length > 22 ? `${table.name.slice(0, 21)}…` : table.name}
@@ -536,7 +532,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                     y={21}
                     fontSize={10}
                     textAnchor="end"
-                    fill="var(--vscode-descriptionForeground, #8b949e)"
+                    fill="var(--fg-muted)"
                     fontFamily="var(--vscode-editor-font-family, monospace)"
                   >
                     {table.type === 'view'
@@ -551,7 +547,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                       x={10}
                       y={ER_HEADER_HEIGHT + 15}
                       fontSize={10.5}
-                      fill="var(--vscode-descriptionForeground, #8b949e)"
+                      fill="var(--fg-muted)"
                     >
                       {table.columns.length} cols · {table.foreignKeys.length} FKs
                     </text>
@@ -566,7 +562,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                               y={ry}
                               fontSize={9}
                               fontWeight={700}
-                              fill="#e3b341"
+                              fill="var(--pk-color)"
                               fontFamily="monospace"
                             >
                               PK
@@ -577,7 +573,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                               y={ry}
                               fontSize={9}
                               fontWeight={700}
-                              fill="#58a6ff"
+                              fill="var(--fk-color)"
                               fontFamily="monospace"
                             >
                               FK
@@ -587,7 +583,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                             x={28}
                             y={ry}
                             fontSize={11.5}
-                            fill="var(--vscode-editor-foreground, #e6edf3)"
+                            fill="var(--fg)"
                             fontFamily="var(--vscode-editor-font-family, monospace)"
                           >
                             {col.name.length > 18 ? `${col.name.slice(0, 17)}…` : col.name}
@@ -597,7 +593,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                             y={ry}
                             fontSize={9.5}
                             textAnchor="end"
-                            fill="var(--vscode-descriptionForeground, #8b949e)"
+                            fill="var(--fg-muted)"
                             fontFamily="var(--vscode-editor-font-family, monospace)"
                           >
                             {shortType(col.type)}

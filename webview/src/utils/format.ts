@@ -1,5 +1,5 @@
-import type { CellValue } from '@shared/db/types';
-import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
+import type { BigIntCell, CellValue } from '@shared/db/types';
+import { isBigIntCell, isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -48,9 +48,34 @@ export function cellToPlainString(cell: CellValue): string {
   if (cell === null) return 'NULL';
   if (typeof cell === 'number') return String(cell);
   if (typeof cell === 'string') return cell;
+  if (isBigIntCell(cell)) return cell.digits;
   if (isBlobCell(cell)) return `[BLOB ${formatBytes(cell.byteLength)}]`;
   if (isTruncatedTextCell(cell)) return cell.preview;
   return '';
+}
+
+export function formatNumericCell(cell: NumericCell): string {
+  return isBigIntCell(cell) ? BigInt(cell.digits).toLocaleString() : formatNumber(cell);
+}
+
+export function compareNumericCells(a: NumericCell, b: NumericCell): number {
+  // JavaScript compares a bigint with a number without rounding
+  const [x, y] = [a, b].map((cell) => (isBigIntCell(cell) ? BigInt(cell.digits) : cell));
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+export type NumericCell = number | BigIntCell;
+
+export function isNumericCell(cell: CellValue): cell is NumericCell {
+  return typeof cell === 'number' || isBigIntCell(cell);
+}
+
+/** Number for charts and sorting, or null for NULL, empty text, and text that is not a number. */
+export function cellToNumber(cell: CellValue): number | null {
+  if (cell === null || isBlobCell(cell) || isTruncatedTextCell(cell)) return null;
+  const text = cellToPlainString(cell).trim();
+  const num = text === '' ? NaN : Number(text);
+  return Number.isFinite(num) ? num : null;
 }
 
 export function shortType(type: string): string {

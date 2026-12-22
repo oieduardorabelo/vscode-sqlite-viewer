@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { describeForeignKeyJump, type ForeignKeyJump } from '@shared/db/foreignKeys';
 import { buildSelectSql, cellToFilterValue } from '@shared/db/sqlUtils';
 import type { CellDetailRequest, CellDetailResponse, CellValue } from '@shared/db/types';
-import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
+import { isBigIntCell, isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 import {
   formatBytes,
   formatNumber,
@@ -63,6 +63,8 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
         setDetail({ kind: 'null', truncated: false });
       } else if (typeof cell.preview === 'number') {
         setDetail({ kind: 'number', number: cell.preview, truncated: false });
+      } else if (isBigIntCell(cell.preview)) {
+        setDetail({ kind: 'bigint', text: cell.preview.digits, truncated: false });
       } else if (typeof cell.preview === 'string') {
         setDetail({
           kind: 'text',
@@ -122,7 +124,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
     if (!detail) return;
     if (detail.kind === 'null') host.copyText('NULL', 'NULL');
     else if (detail.kind === 'number') host.copyText(String(detail.number), cell.column);
-    else if (detail.kind === 'text') host.copyText(detail.text ?? '', cell.column);
+    else if (detail.kind === 'text' || detail.kind === 'bigint') host.copyText(detail.text ?? '', cell.column);
     else if (detail.kind === 'blob') host.copyText(detail.hex ?? '', `${cell.column} hex`);
   };
 
@@ -225,6 +227,17 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
                 <div style={{ fontFamily: 'var(--font-mono)' }}>{epochIso}</div>
               </div>
             )}
+          </>
+        )}
+
+        {detail && detail.kind === 'bigint' && (
+          <>
+            <div className="inspector-meta">
+              <span className="pill pill-muted">INTEGER</span>
+            </div>
+            <pre className="inspector-pre" style={{ flex: 'none', color: 'var(--num-color)' }}>
+              {detail.text}
+            </pre>
           </>
         )}
 

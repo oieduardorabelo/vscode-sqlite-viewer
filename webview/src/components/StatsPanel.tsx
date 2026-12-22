@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type {
+  CellValue,
   ColumnStats,
   NumericHistogramBin,
   QueryResponse,
   SchemaSnapshot,
   TableStatsResponse
 } from '@shared/db/types';
-import { cellToPlainString, formatNumber } from '../utils/format';
+import { cellToNumber, cellToPlainString, formatNumber, formatNumericCell } from '../utils/format';
 import { host } from '../vscode';
 import { IconRefresh } from './Icons';
 
@@ -45,6 +46,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setStats(null);
     host
       .getTableStats(targetTable)
       .then((res) => {
@@ -125,7 +127,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
         {mode === 'profile' ? (
           <>
             {error && <div className="banner banner-error">{error}</div>}
-            {loading && !stats && (
+            {loading && (
               <div className="empty-state">
                 <div className="spinner" />
                 <p>Profiling {targetTable}…</p>
@@ -186,11 +188,11 @@ const ColumnStatCard: React.FC<{ col: ColumnStats }> = ({ col }) => {
           <>
             <div className="kpi">
               <div className="kpi-label">Min</div>
-              <div className="kpi-value">{formatNumber(col.numeric.min)}</div>
+              <div className="kpi-value">{formatNumericCell(col.numeric.min)}</div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Max</div>
-              <div className="kpi-value">{formatNumber(col.numeric.max)}</div>
+              <div className="kpi-value">{formatNumericCell(col.numeric.max)}</div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Avg</div>
@@ -308,7 +310,7 @@ const QuickChartBuilder: React.FC<{
   const [source, setSource] = useState<string>(
     lastQueryResult && lastQueryResult.rows.length > 0 ? '__query__' : defaultTable
   );
-  const [dataset, setDataset] = useState<{ columns: string[]; rows: unknown[][] } | null>(null);
+  const [dataset, setDataset] = useState<{ columns: string[]; rows: CellValue[][] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [chartType, setChartType] = useState<ChartType>('bar');
   const [xCol, setXCol] = useState('');
@@ -350,8 +352,8 @@ const QuickChartBuilder: React.FC<{
 
     if (chartType === 'histogram') {
       const values = dataset.rows
-        .map((r) => Number(r[xIdx]))
-        .filter((n) => Number.isFinite(n));
+        .map((r) => cellToNumber(r[xIdx]))
+        .filter((n) => n !== null);
       if (values.length === 0) return [];
       const min = Math.min(...values);
       const max = Math.max(...values);
@@ -373,17 +375,13 @@ const QuickChartBuilder: React.FC<{
     for (const r of dataset.rows) {
       const rawX = r[xIdx];
       const key =
-        rawX === null || rawX === undefined
-          ? '(NULL)'
-          : typeof rawX === 'object'
-            ? cellToPlainString(rawX as any)
-            : String(rawX);
+        rawX === null ? '(NULL)' : cellToPlainString(rawX);
       const list = groups.get(key) ?? [];
       if (agg === 'count') {
         list.push(1);
       } else if (yIdx >= 0) {
-        const n = Number(r[yIdx]);
-        if (Number.isFinite(n)) list.push(n);
+        const n = cellToNumber(r[yIdx]);
+        if (n !== null) list.push(n);
       }
       groups.set(key, list);
     }

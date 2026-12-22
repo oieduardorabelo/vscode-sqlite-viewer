@@ -49,15 +49,19 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    name: smoke (VS Code ${{ matrix.vscode }})
+    name: smoke (${{ matrix.os }}, VS Code ${{ matrix.vscode }})
     needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # Oldest version allowed by engines.vscode, and the latest
-        vscode: ['1.85.0', stable]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        vscode: [stable]
+        include:
+          # Oldest version allowed by engines.vscode
+          - os: ubuntu-latest
+            vscode: '1.85.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,12 +74,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: vsix
-      - run: xvfb-run -a npm run test:smoke -- *.vsix
+      - run: npm test
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} npm run test:smoke -- ./*.vsix
+        shell: bash
         env:
           VSCODE_VERSION: ${{ matrix.vscode }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smoke-failure-${{ matrix.vscode }}
+          name: smoke-failure-${{ matrix.os }}-${{ matrix.vscode }}
           path: smoke-failure.png
           if-no-files-found: ignore

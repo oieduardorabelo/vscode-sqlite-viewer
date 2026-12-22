@@ -5,11 +5,10 @@ import {
   buildWhereClause,
   detectMimeFromBytes,
   escapeIdent,
-  formatCsv,
-  formatJson,
   safeFileName,
   splitSqlStatements,
   stripSqlCommentsAndLiterals,
+  uniqueNames,
   validateReadOnlySql
 } from '../src/db/sqlUtils';
 
@@ -93,23 +92,9 @@ describe('sqlUtils', () => {
     assert.equal(detectMimeFromBytes(new Uint8Array([0x01, 0x02, 0x03])), undefined);
   });
 
-  it('formats CSV (RFC 4180) and JSON cleanly', () => {
-    const csv = formatCsv(
-      ['id', 'note', 'raw'],
-      [
-        [1, 'hello, "world"', new Uint8Array([0xab, 0xcd])],
-        [2, null, 'plain']
-      ]
-    );
-    assert.equal(csv, 'id,note,raw\r\n1,"hello, ""world""",x\'ABCD\'\r\n2,,plain');
-
-    const json = JSON.parse(
-      formatJson(['id', 'raw'], [[1, new Uint8Array([0x01, 0x02])]], false)
-    );
-    assert.equal(json.length, 1);
-    assert.equal(json[0].id, 1);
-    assert.equal(json[0].raw.__blob, true);
-    assert.equal(json[0].raw.byteLength, 2);
+  it('gives duplicate column names a number', () => {
+    assert.deepEqual(uniqueNames(['id', 'id', 'name']), ['id', 'id_2', 'name']);
+    assert.equal(new Set(uniqueNames(['a', 'a', 'a_2', 'a'])).size, 4);
   });
 
   it('sanitizes export filenames', () => {

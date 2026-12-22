@@ -19,6 +19,7 @@ import {
   IconRefresh,
   IconTable
 } from './components/Icons';
+import { BusyCancel } from './components/BusyCancel';
 import { QueryEditor } from './components/QueryEditor';
 import { Sidebar } from './components/Sidebar';
 import { StatsPanel } from './components/StatsPanel';
@@ -253,6 +254,7 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="topbar-right">
+          <BusyCancel />
           <span className="meta-text">
             {meta.tableCount} tables{meta.viewCount > 0 ? ` · ${meta.viewCount} views` : ''}
           </span>
