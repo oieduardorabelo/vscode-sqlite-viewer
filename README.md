@@ -51,7 +51,7 @@ npm install
 npm run build
 npm test
 npx --yes @vscode/vsce package --no-dependencies --no-rewrite-relative-links
-code --install-extension vscode-sqlite-viewer-*.vsix --force
+code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force
 ```
 
 Then reload your VS Code window (`Cmd+Shift+P` → **Developer: Reload Window**).
@@ -59,7 +59,7 @@ Then reload your VS Code window (`Cmd+Shift+P` → **Developer: Reload Window**)
 ### Option 2: Install a Prebuilt `.vsix`
 
 ```bash
-code --install-extension path/to/vscode-sqlite-viewer-0.2.0.vsix
+code --install-extension path/to/sqlite-viewer-grid-sql-er-0.2.0.vsix
 ```
 
 Or in VS Code: **Extensions** sidebar → **`⋯`** → **Install from VSIX...**

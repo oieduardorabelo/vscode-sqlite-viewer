@@ -1,5 +1,5 @@
 {
-  "name": "vscode-sqlite-viewer",
+  "name": "sqlite-viewer-grid-sql-er",
   "displayName": "SQLite Viewer: Grid, SQL & ER Diagram",
   "description": "Fast, read-only SQLite viewer with data grid, cell inspector, SQL query editor, interactive ER diagram, charts, and CSV/JSON export.",
   "version": "0.2.0",
