@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.6.1
+
 - **Fixed:** a SQL export of a full-text table lost the `rowid` when the table name has `--` or `/*`.
 - **Fixed:** the histogram in stats put some integers over 9,007,199,254,740,991 in the wrong bar.
 - **Fixed:** the average in charts rounded large integers, and a sum of a large number and many small ones lost the small ones.
