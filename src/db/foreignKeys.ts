@@ -1,8 +1,17 @@
-import type { CellValue, ForeignKeyInfo, TableInfo } from './types';
+import { cellToFilterValue } from './sqlUtils';
+import { isTruncatedTextCell, type CellValue, type ForeignKeyInfo, type TableInfo } from './types';
+
+export interface ForeignKeyMatch {
+  fromColumn: string;
+  column: string;
+  value: string;
+  /** Long text: value is only the grid preview, load the full text before use. */
+  isPreview: boolean;
+}
 
 export interface ForeignKeyJump {
   table: string;
-  match: { column: string; value: string }[];
+  match: ForeignKeyMatch[];
 }
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -37,15 +46,19 @@ export function getForeignKeyJump(
     const parts = foreignKeys.filter((fk) => fk.id === id);
     const match: ForeignKeyJump['match'] = [];
     for (const part of parts) {
-      const value = row[columns.indexOf(part.fromColumn)];
-      if (!part.targetExists || (typeof value !== 'number' && typeof value !== 'string')) break;
-      match.push({ column: part.toColumn, value: String(value) });
+      const cell = row[columns.indexOf(part.fromColumn)] ?? null;
+      const isPreview = isTruncatedTextCell(cell);
+      const value = isPreview ? cell.preview : cellToFilterValue(cell);
+      if (!part.targetExists || value === null) break;
+      match.push({ fromColumn: part.fromColumn, column: part.toColumn, value, isPreview });
     }
     if (match.length === parts.length) return { table: parts[0].toTable, match };
   }
   return null;
 }
 
+const shorten = (s: string) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
+
 export function describeForeignKeyJump(jump: ForeignKeyJump): string {
-  return `${jump.table} (${jump.match.map((m) => `${m.column} = ${m.value}`).join(', ')})`;
+  return `${jump.table} (${jump.match.map((m) => `${m.column} = ${shorten(m.value)}`).join(', ')})`;
 }

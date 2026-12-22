@@ -36,7 +36,7 @@ import type {
 } from './types';
 
 export const MAX_GRID_TEXT_LENGTH = 2000;
-export const MAX_BLOB_PREVIEW_BYTES = 24;
+export const MAX_BLOB_PREVIEW_BYTES = 32; // Fits UUID and SHA-256 keys
 export const MAX_BLOB_INSPECT_BYTES = 1024 * 1024; // 1 MB
 export const MAX_TEXT_INSPECT_BYTES = 512 * 1024; // 512k chars
 

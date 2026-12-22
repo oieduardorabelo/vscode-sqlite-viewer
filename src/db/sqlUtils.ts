@@ -332,6 +332,9 @@ export function buildWhereClause(
           if (parsed !== null) {
             clauses.push(`(${ident} = ? OR CAST(${ident} AS TEXT) = ?)`);
             params.push(parsed, rule.value);
+          } else if (isBlobLiteral(rule.value)) {
+            clauses.push(`(${ident} = ? OR ${ident} = ${rule.value})`);
+            params.push(rule.value);
           } else {
             clauses.push(`${ident} = ?`);
             params.push(rule.value);
@@ -343,6 +346,9 @@ export function buildWhereClause(
           if (parsed !== null) {
             clauses.push(`(${ident} IS NULL OR (${ident} != ? AND CAST(${ident} AS TEXT) != ?))`);
             params.push(parsed, rule.value);
+          } else if (isBlobLiteral(rule.value)) {
+            clauses.push(`(${ident} IS NULL OR (${ident} != ? AND ${ident} != ${rule.value}))`);
+            params.push(rule.value);
           } else {
             clauses.push(`(${ident} IS NULL OR ${ident} != ?)`);
             params.push(rule.value);
@@ -396,6 +402,21 @@ export function buildSelectSql(
 
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Strict check, because the value goes into the SQL text. */
+function isBlobLiteral(value: string): boolean {
+  return /^x'(?:[0-9a-f]{2})+'$/i.test(value);
+}
+
+/** Value for an "equals" filter, or null when the grid cell does not hold the full value. */
+export function cellToFilterValue(cell: CellValue): string | null {
+  if (typeof cell === 'number' || typeof cell === 'string') return String(cell);
+  if (cell?.kind === 'blob') {
+    const hex = cell.hexPreview.replace(/ /g, '');
+    return hex && hex.length === cell.byteLength * 2 ? `x'${hex}'` : null;
+  }
+  return null;
 }
 
 /** Text like '001' is not the number 1, so equality must not match both. */

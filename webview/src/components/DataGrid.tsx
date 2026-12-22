@@ -44,7 +44,7 @@ interface DataGridProps {
   reloadToken: number;
   fkJump: (ForeignKeyJump & { token: number }) | null;
   onSelectObject: (name: string) => void;
-  onJumpToForeignKey: (jump: ForeignKeyJump) => void;
+  onJumpToForeignKey: (jump: ForeignKeyJump, row: GridRow) => Promise<void>;
   onOpenInSql: (sql: string) => void;
   onCloseInspector: () => void;
   onInspectCell: (selection: {
@@ -252,6 +252,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
   const columnMetaMap = new Map(tableInfo.columns.map((c) => [c.name, c]));
   const opNeedsValue = FILTER_OPS.find((o) => o.value === newFilterOp)?.needsValue ?? true;
 
+  const showError = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
+
   const getActiveCell = () => {
     if (!data || selectedCell?.table !== tableInfo.name) return null;
     const rowIndex = selectedCell.rowOffset - (data.page - 1) * data.pageSize;
@@ -300,7 +302,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
       e.stopPropagation();
       const row = getGridRow(current, activeCell.rowIndex);
       const copying = e.shiftKey ? copyRow(row, 'json') : copyCell(row, activeCell.colIndex);
-      copying.catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      copying.catch(showError);
       return;
     }
 
@@ -493,7 +495,11 @@ export const DataGrid: React.FC<DataGridProps> = ({
                     return (
                       <span key={f.id} className="filter-chip">
                         <strong>{f.column}</strong> {opLabel}
-                        {needsVal && <span>“{f.value}”</span>}
+                        {needsVal && (
+                          <span className="filter-chip-value" title={f.value.slice(0, 500)}>
+                            “{f.value}”
+                          </span>
+                        )}
                         <button type="button" onClick={() => removeFilter(f.id)} aria-label="Remove filter">
                           <IconX size={11} />
                         </button>
@@ -606,7 +612,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
                                     title={`Jump to ${describeForeignKeyJump(jump)}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      onJumpToForeignKey(jump);
+                                      if (!current) return;
+                                      onJumpToForeignKey(jump, getGridRow(current, rIdx)).catch(showError);
                                     }}
                                   >
                                     →

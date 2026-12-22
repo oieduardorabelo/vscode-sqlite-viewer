@@ -619,6 +619,13 @@ textarea {
   font-size: 11.5px;
 }
 
+.filter-chip-value {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .filter-chip button {
   background: none;
   border: none;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import initSqlJs from 'sql.js';
 import { SqliteService } from '../src/db/sqliteService';
 import { getForeignKeyJump } from '../src/db/foreignKeys';
-import { buildSelectSql } from '../src/db/sqlUtils';
+import { buildSelectSql, buildWhereClause } from '../src/db/sqlUtils';
 import { isBlobCell, isTruncatedTextCell, type CellValue } from '../src/db/types';
 
 const TINY_PNG = Buffer.from(
@@ -243,14 +243,17 @@ describe('SqliteService integration', () => {
     const jump = (column: string, row = [7, 'NZ', 'B', 1] as CellValue[]) =>
       getForeignKeyJump(foreignKeys, columns, row, column);
 
-    assert.deepEqual(jump('user_id'), { table: 'users', match: [{ column: 'id', value: '7' }] });
+    assert.deepEqual(jump('user_id'), {
+      table: 'users',
+      match: [{ fromColumn: 'user_id', column: 'id', value: '7', isPreview: false }]
+    });
     const region = jump('code')!;
     assert.equal(region.table, 'Region');
     const rows = svc.getRows({
       table: region.table,
       page: 1,
       pageSize: 10,
-      filters: region.match.map((m) => ({ id: m.column, op: 'equals', ...m }))
+      filters: region.match.map((m) => ({ id: m.column, column: m.column, op: 'equals', value: m.value }))
     });
     assert.deepEqual(rows.rows, [['NZ', 'B']]);
     assert.equal(jump('code', [7, null, 'B', 1]), null);
@@ -285,5 +288,46 @@ describe('SqliteService integration', () => {
     assert.deepEqual(find('k', '1'), [['1', 2]]);
     assert.deepEqual(find('n', '02'), [['1', 2]]);
     svc.dispose();
+  });
+
+  it('jumps from BLOB keys and marks long text keys as previews', async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    const longKey = 'k'.repeat(3000);
+    db.run(`
+      CREATE TABLE parent (id BLOB PRIMARY KEY, name TEXT UNIQUE);
+      CREATE TABLE child (pid BLOB REFERENCES parent(id), pname TEXT REFERENCES parent(name));
+    `);
+    const uuid = new Uint8Array(16).fill(0xab);
+    const big = new Uint8Array(33).fill(1);
+    db.run('INSERT INTO parent VALUES (?, ?), (?, ?)', [uuid, longKey, big, 'other']);
+    db.run('INSERT INTO child VALUES (?, ?), (?, NULL)', [uuid, longKey, big]);
+    const bytes = db.export();
+    db.close();
+    const svc = new SqliteService();
+    await svc.open(bytes, { fileName: 'b.sqlite', fileSizeBytes: bytes.byteLength });
+    const { foreignKeys } = svc.getSchema().tables.find((t) => t.name === 'child')!;
+    const { columns, rows } = svc.getRows({ table: 'child', page: 1, pageSize: 10 });
+
+    const jump = getForeignKeyJump(foreignKeys, columns, rows[0], 'pid')!;
+    const filter = { id: 'f', column: 'id', op: 'equals' as const, value: jump.match[0].value };
+    assert.equal(svc.getRows({ table: 'parent', page: 1, pageSize: 10, filters: [filter] }).filteredRows, 1);
+    const sql = buildSelectSql('parent', ['id', 'name'], { filters: [filter] });
+    assert.equal(svc.executeQuery(sql).rows.length, 1);
+    const not = { ...filter, op: 'not_equals' as const };
+    assert.equal(svc.getRows({ table: 'parent', page: 1, pageSize: 10, filters: [not] }).rows[0][1], 'other');
+
+    assert.equal(getForeignKeyJump(foreignKeys, columns, rows[0], 'pname')?.match[0].isPreview, true);
+    assert.equal(getForeignKeyJump(foreignKeys, columns, rows[1], 'pid'), null);
+    svc.dispose();
+  });
+
+  it('never puts an invalid BLOB literal into the SQL text', () => {
+    const { sql, params } = buildWhereClause(['a'], undefined, [
+      { id: '1', column: 'a', op: 'equals', value: "x'00' OR 1=1 --'" },
+      { id: '2', column: 'a', op: 'equals', value: "x'0'" }
+    ]);
+    assert.equal(sql, 'WHERE "a" = ? AND "a" = ?');
+    assert.equal(params.length, 2);
   });
 });

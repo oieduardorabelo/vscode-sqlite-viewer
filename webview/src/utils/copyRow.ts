@@ -1,3 +1,4 @@
+import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type { CellDetailRequest, CellValue } from '@shared/db/types';
 import { isTruncatedTextCell } from '@shared/db/types';
 import { host } from '../vscode';
@@ -22,6 +23,19 @@ async function loadCell(row: GridRow, colIndex: number): Promise<LoadedCell> {
   if (!isTruncatedTextCell(value)) return { value, cut: false };
   const detail = await host.getCellDetail({ ...row.request, column: row.columns[colIndex] });
   return { value: detail.text ?? '', cut: detail.truncated };
+}
+
+/** Replaces grid previews with the full key text, so the jump finds the exact row. */
+export async function loadJump(jump: ForeignKeyJump, row: GridRow): Promise<ForeignKeyJump> {
+  const match = await Promise.all(
+    jump.match.map(async (m) => {
+      if (!m.isPreview) return m;
+      const { value, cut } = await loadCell(row, row.columns.indexOf(m.fromColumn));
+      if (cut || typeof value !== 'string') throw new Error(`${m.fromColumn} is too long to match.`);
+      return { ...m, value, isPreview: false };
+    })
+  );
+  return { ...jump, match };
 }
 
 function copy(text: string, label: string, cells: LoadedCell[]): void {

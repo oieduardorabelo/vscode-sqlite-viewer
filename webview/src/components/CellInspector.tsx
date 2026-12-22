@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { describeForeignKeyJump, type ForeignKeyJump } from '@shared/db/foreignKeys';
-import { buildSelectSql } from '@shared/db/sqlUtils';
+import { buildSelectSql, cellToFilterValue } from '@shared/db/sqlUtils';
 import type { CellDetailRequest, CellDetailResponse, CellValue } from '@shared/db/types';
 import { isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 import {
@@ -26,7 +26,7 @@ export interface InspectedCell {
 interface CellInspectorProps {
   cell: InspectedCell;
   onClose: () => void;
-  onJumpToForeignKey: (jump: ForeignKeyJump) => void;
+  onJumpToForeignKey: (jump: ForeignKeyJump, row: GridRow) => Promise<void>;
   onOpenInSql: (sql: string) => void;
 }
 
@@ -97,22 +97,22 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
 
   const { fkJump, row, preview } = cell;
 
+  const showError = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
+
   const handleCopyRow = (format: RowCopyFormat) => {
-    if (!row) return;
-    copyRow(row, format).catch((err: unknown) =>
-      setError(err instanceof Error ? err.message : String(err))
-    );
+    if (row) copyRow(row, format).catch(showError);
   };
 
-  const canQueryValue = preview === null || typeof preview !== 'object';
+  const filterValue = cellToFilterValue(preview);
+  const canQueryValue = preview === null || filterValue !== null;
   const openValueInSql = () => {
     if (!row || !canQueryValue) return;
     onOpenInSql(
       buildSelectSql(row.request.table, row.columns, {
         filters: [
-          preview === null
+          filterValue === null
             ? { id: 'cell', column: cell.column, op: 'is_null', value: '' }
-            : { id: 'cell', column: cell.column, op: 'equals', value: String(preview) }
+            : { id: 'cell', column: cell.column, op: 'equals', value: filterValue }
         ]
       })
     );
@@ -150,12 +150,12 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
       </div>
 
       <div className="inspector-body">
-        {fkJump && (
+        {fkJump && row && (
           <button
             type="button"
             className="btn btn-primary btn-sm"
             style={{ alignSelf: 'flex-start' }}
-            onClick={() => onJumpToForeignKey(fkJump)}
+            onClick={() => onJumpToForeignKey(fkJump, row).catch(showError)}
           >
             Jump to {describeForeignKeyJump(fkJump)} →
           </button>

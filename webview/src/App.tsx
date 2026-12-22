@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type {
   QueryHistoryEntry,
@@ -23,6 +23,7 @@ import { QueryEditor } from './components/QueryEditor';
 import { Sidebar } from './components/Sidebar';
 import { StatsPanel } from './components/StatsPanel';
 import { formatBytes } from './utils/format';
+import { loadJump, type GridRow } from './utils/copyRow';
 import { host } from './vscode';
 
 type ActiveView = 'data' | 'sql' | 'er' | 'stats';
@@ -43,7 +44,9 @@ export const App: React.FC = () => {
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
   const [fkJump, setFkJump] = useState<(ForeignKeyJump & { token: number }) | null>(null);
 
-  const [sql, setSql] = useState('');
+  // "edited" means the user wrote it, so replacing it must keep a copy
+  const [sqlDoc, setSqlDoc] = useState({ text: '', edited: false });
+  const [replacedSql, setReplacedSql] = useState<string | null>(null);
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
   const [lastQueryResult, setLastQueryResult] = useState<QueryResponse | null>(null);
 
@@ -66,12 +69,13 @@ export const App: React.FC = () => {
           return allNames[0] ?? null;
         });
 
-        setSql((prev) => {
-          if (prev.trim()) return prev;
+        setSqlDoc((prev) => {
+          if (prev.text.trim()) return prev;
           const first = msg.schema.tables[0]?.name ?? msg.schema.views[0]?.name;
-          return first
+          const text = first
             ? `SELECT *\nFROM "${first}"\nLIMIT 100;`
             : `SELECT type, name, tbl_name\nFROM sqlite_master\nWHERE name NOT LIKE 'sqlite_%';`;
+          return { text, edited: false };
         });
       } else if (msg.type === 'fileChanged') {
         setFileChanged(true);
@@ -102,15 +106,34 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleJumpToForeignKey = (jump: ForeignKeyJump) => {
+  const locationRef = useRef('');
+  locationRef.current = `${activeView}:${selectedObject}`;
+
+  const handleJumpToForeignKey = async (preview: ForeignKeyJump, row: GridRow) => {
+    const startedAt = locationRef.current;
+    const jump = await loadJump(preview, row);
+    // The user went somewhere else while long text was loading
+    if (locationRef.current !== startedAt) return;
     setSelectedObject(jump.table);
     setFkJump({ ...jump, token: Date.now() });
     setInspectedCell(null);
     setActiveView('data');
   };
 
+  const replaceSql = (text: string) => {
+    if (sqlDoc.text === text) return;
+    if (sqlDoc.edited && sqlDoc.text.trim()) setReplacedSql(sqlDoc.text);
+    setSqlDoc({ text, edited: false });
+  };
+
+  const restoreSql = () => {
+    if (replacedSql === null) return;
+    setReplacedSql(sqlDoc.edited && sqlDoc.text.trim() ? sqlDoc.text : null);
+    setSqlDoc({ text: replacedSql, edited: true });
+  };
+
   const handleOpenInSql = (nextSql: string) => {
-    setSql(nextSql);
+    replaceSql(nextSql);
     setInspectedCell(null);
     setActiveView('sql');
   };
@@ -318,8 +341,10 @@ export const App: React.FC = () => {
               <QueryEditor
                 schema={schema}
                 selectedObject={selectedObject}
-                sql={sql}
-                onSqlChange={setSql}
+                sql={sqlDoc.text}
+                onSqlChange={(text) => setSqlDoc({ text, edited: true })}
+                onReplaceSql={replaceSql}
+                onRestoreSql={replacedSql === null ? null : restoreSql}
                 history={history}
                 onHistoryChange={handleHistoryChange}
                 maxQueryRows={config.maxQueryRows}

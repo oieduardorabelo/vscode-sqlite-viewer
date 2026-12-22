@@ -38,6 +38,9 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
   - FK targets are resolved once in `src/db/foreignKeys.ts`. `PRAGMA foreign_key_list` gives no column for `REFERENCES parent`, and gives names as typed in the DDL.
   - VS Code forwards webview keydown events to the workbench. The grid stops `Cmd/Ctrl+Shift+C`, or VS Code also opens an external terminal.
   - Grid text over 2,000 chars is only a preview, so copy loads the full text first.
+- `v0.2.1`: restore replaced SQL, FK jump for BLOB and long text keys, and automatic publishing.
+  - A tag `vX.Y.Z` on `main` starts `publish.yml`, which uses Marketplace Trusted Publishing (OIDC, no stored token).
+  - `scripts/smokeTest.mjs` drives the `.vsix` in a real VS Code. Every VS Code start on Ubuntu needs `--no-sandbox`, or it exits with no error.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external

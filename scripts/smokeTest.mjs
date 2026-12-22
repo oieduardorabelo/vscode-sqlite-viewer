@@ -64,6 +64,7 @@ const inWebview = (body) => `(() => {
   const doc = document.querySelector('iframe')?.contentDocument;
   if (!doc) return null;
   const all = (s) => [...doc.querySelectorAll(s)];
+  const button = (text) => all('button').find((b) => b.textContent.trim() === text);
   ${body}
 })()`;
 
@@ -185,6 +186,19 @@ try {
     'jump shows one parent row',
     `return ${heading('customers')} && all('.data-table tbody tr').length === 1;`
   );
+  await until('types a query in the SQL editor', `
+    const box = doc.querySelector('.sql-textarea');
+    if (!box) { button('SQL')?.click(); return false; }
+    const win = doc.defaultView;
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set.call(box, 'SELECT 42;');
+    box.dispatchEvent(new win.Event('input', { bubbles: true }));
+    return true;`);
+  await until('Open in SQL replaces it', `
+    if (doc.querySelector('.sql-textarea')?.value.includes('FROM "customers"')) return true;
+    (button('Open in SQL') ?? button('Data'))?.click(); return false;`);
+  await until('Restore brings it back', `
+    if (doc.querySelector('.sql-textarea')?.value === 'SELECT 42;') return true;
+    button('Restore my SQL')?.click(); return false;`);
 } catch (err) {
   failed = true;
   console.error(err.message);

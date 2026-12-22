@@ -30,6 +30,8 @@ interface QueryEditorProps {
   selectedObject: string | null;
   sql: string;
   onSqlChange: (sql: string) => void;
+  onReplaceSql: (sql: string) => void;
+  onRestoreSql: (() => void) | null;
   history: QueryHistoryEntry[];
   onHistoryChange: (history: QueryHistoryEntry[]) => void;
   maxQueryRows: number;
@@ -49,6 +51,8 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   selectedObject,
   sql,
   onSqlChange,
+  onReplaceSql,
+  onRestoreSql,
   history,
   onHistoryChange,
   maxQueryRows,
@@ -235,6 +239,16 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
             >
               Format
             </button>
+            {onRestoreSql && (
+              <button
+                type="button"
+                className="btn"
+                onClick={onRestoreSql}
+                title="Bring back the SQL you wrote before it was replaced"
+              >
+                Restore my SQL
+              </button>
+            )}
             <span className="pill pill-readonly">READ-ONLY SQL</span>
             <span className="meta-text">⌘/Ctrl+Enter to execute</span>
           </div>
@@ -282,7 +296,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                 type="button"
                 className="snippet-btn"
                 onClick={() => {
-                  onSqlChange(s.query);
+                  onReplaceSql(s.query);
                   textareaRef.current?.focus();
                 }}
               >
@@ -446,9 +460,9 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                   key={item.id}
                   type="button"
                   className="history-item"
-                  onClick={() => onSqlChange(item.sql)}
+                  onClick={() => onReplaceSql(item.sql)}
                   onDoubleClick={() => {
-                    onSqlChange(item.sql);
+                    onReplaceSql(item.sql);
                     void execute(item.sql);
                   }}
                   title="Click to load, double-click to run"
