@@ -63,10 +63,11 @@ async function evaluate(target, expression) {
   return res.result.value;
 }
 
-// Extension UI lives in an iframe inside the webview iframe
+// Extension UI lives in an iframe inside the webview iframe.
+// Tabs of earlier attempts can load late, so only the tab of `dbFile` counts.
 const inWebview = (body) => `(() => {
   const doc = document.querySelector('iframe')?.contentDocument;
-  if (!doc) return null;
+  if (doc?.querySelector('.db-title')?.title !== ${JSON.stringify(path.basename(dbFile))}) return null;
   const all = (s) => [...doc.querySelectorAll(s)];
   const button = (text) => all('button').find((b) => b.textContent.trim() === text);
   ${body}
@@ -302,7 +303,7 @@ const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent =
 let dbFile;
 async function openDatabase() {
   for (let attempt = 1; ; attempt++) {
-    dbFile = path.join(tmp, String(attempt), 'demo.sqlite');
+    dbFile = path.join(tmp, String(attempt), attempt === 1 ? 'demo.sqlite' : `demo-${attempt}.sqlite`);
     fs.mkdirSync(path.dirname(dbFile));
     fs.copyFileSync('samples/demo.sqlite', dbFile);
     cli('--reuse-window', dbFile);
@@ -525,7 +526,7 @@ try {
   await until('exports the diagram', press('SVG'));
   await acceptSaveDialog('_er.svg');
   await until('says it was exported', `document.body.textContent.includes('Exported to demo')`, { inPage: true });
-  const svg = fs.readFileSync(path.join(path.dirname(dbFile), 'demo_er.svg'), 'utf8');
+  const svg = fs.readFileSync(dbFile.replace('.sqlite', '_er.svg'), 'utf8');
   assert.ok(svg.startsWith('<svg') && svg.includes('order_items') && !svg.includes('var(--'), 'the SVG is complete');
   await until('closes the editor', `(() => {
     if (!document.querySelector('.tabs-container .tab')) return true;
