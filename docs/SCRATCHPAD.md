@@ -46,6 +46,7 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
   - sql.js rounds integers over 2^53, unless it is asked for `bigint`.
   - Exported SVG must have no `color-mix()` or CSS variables: other viewers can not read them.
 - `v0.3.0`: SQL autocomplete. `document.execCommand('insertText')` keeps undo in a textarea, a new `value` does not.
+- `v0.4.0`: `-wal` and `-journal` support, automatic reload. sql.js can not open a file in WAL mode, so bytes 18 and 19 of the copy are set to 1.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external

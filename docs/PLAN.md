@@ -12,7 +12,7 @@ Build a complete, polished, zero-native-dependency VS Code extension for visuali
 │  src/extension.ts                                        │
 │    └─ SqliteEditorProvider (CustomReadonlyEditorProvider)│
 │         ├─ File I/O via vscode.workspace.fs (remote-safe)│
-│         ├─ WAL sidecar check + FileSystemWatcher         │
+│         ├─ Reads main + -wal + -journal, polls changes   │
 │         ├─ Nonce-secured Webview HTML + CSP              │
 │         ├─ Message Router (typed protocol)               │
 │         ├─ Save Dialog for CSV/JSON/SVG exports          │
@@ -46,7 +46,7 @@ Build a complete, polished, zero-native-dependency VS Code extension for visuali
 1. **Engine: `sql.js` (WASM)**
    - Load `sql-wasm.wasm` from `dist/sql-wasm.wasm` (copied during build).
    - Read DB bytes with `vscode.workspace.fs.readFile(uri)` so local and remote filesystems work seamlessly.
-   - Check companion `<file>-wal` file via `vscode.workspace.fs.stat` and display a gentle warning when uncommitted WAL data exists.
+   - `src/db/sidecarFiles.ts` adds committed changes from `-wal`, and takes back an unfinished transaction with `-journal`, before sql.js opens the bytes.
 2. **Read-Only Safety**
    - `CustomReadonlyEditorProvider` ensures VS Code never marks the DB file dirty or writes back.
    - `isReadOnlySql()` strips comments and quoted strings before checking statements so only `SELECT`, `WITH`, `EXPLAIN`, `VALUES`, and read-only `PRAGMA` calls run.
@@ -88,7 +88,7 @@ Status: `todo`, `doing`, `done` (published and seen live).
 |---|---|---|---|
 | 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | done |
 | 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | doing |
-| 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | todo |
+| 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | doing |
 | 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | todo |
 | 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | todo |
 
@@ -112,3 +112,10 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 
 - Autocomplete is pure logic in `src/db/sqlComplete.ts`, with no parser library. The tests run each accepted suggestion in SQLite.
 - It is off where it would take keys from the user: after a complete word, in strings and comments, and for one letter after a table name (this is an alias).
+
+**0.4.0**
+
+- The tests copy the files of a live writer, and compare all rows with real SQLite (`node:sqlite`): three page sizes, uncommitted and cut transactions, restarted WAL, smaller database, rollback journal, and super-journal.
+- Files are read in the order sidecars, main, sidecars, sidecars. If a new `-wal` or `-journal` started in between, all is read again.
+- Changes are found by polling 3 files each 1.5 s, only while the tab is visible. File events do not come for remote files, and come late on Windows for files that stay open.
+- After a reload, a query or stats that took over 1 s does not run again by itself.

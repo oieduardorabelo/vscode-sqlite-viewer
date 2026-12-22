@@ -27,7 +27,8 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 ## Features
 
 - **Portable & Safe**: Pure WASM engine (`sql.js`) with `CustomReadonlyEditorProvider` and a comment/literal-aware read-only SQL validator. Works on macOS, Linux, Windows, and Remote workspaces with zero native rebuilds.
-- **Schema Explorer**: Browse tables, views, indexes, triggers, row counts, DDL definitions, and database metadata (`page_size`, encoding, journal mode, SQLite version, companion `-wal` file notice).
+- **Schema Explorer**: Browse tables, views, indexes, triggers, row counts, DDL definitions, and database metadata (`page_size`, encoding, journal mode, SQLite version, recent changes from the `-wal` file).
+- **Always Fresh**: Shows committed changes that are still in the `-wal` file, and loads again when another program writes. It waits while a query runs or the Cell Inspector is open.
 - **Rich Data Grid**: Server-side pagination, sorting, quick search, parameterized per-column filters, resizable columns, and type/PK/FK/NULL/BLOB/JSON badges.
 - **Foreign-Key Row Jump**: Click the **`→`** jump button on any non-null foreign-key cell (or inside the Cell Inspector) to open the referenced table filtered to that row. Composite keys and `REFERENCES parent` without a column work too.
 - **Open in SQL**: Send the current table view (search, filters, sort) to the SQL editor, or use **Query this value** in the Cell Inspector.
@@ -81,6 +82,7 @@ To build it yourself, see [Development](#development).
 |---|---|---|
 | `sqliteViewer.defaultPageSize` | `100` | Default rows per page (`25`, `50`, `100`, `250`, `500`) |
 | `sqliteViewer.maxQueryRows` | `5000` | Maximum rows returned for custom SQL queries |
+| `sqliteViewer.autoReload` | `true` | Load the database again when another program changes it |
 | `sqliteViewer.maxFileSizeMb` | `500` | Ask before loading SQLite files larger than this into memory |
 
 ### Large Files

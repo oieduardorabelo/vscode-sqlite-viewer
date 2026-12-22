@@ -37,6 +37,8 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 - **Grid cells can be previews.** Text over 2,000 characters and BLOBs are cut in `CellValue`. Load the full value before you copy, compare, or filter (`webview/src/utils/copyRow.ts`).
 - **Rows and query can be out of sync.** New filters are set before new rows arrive. Use the query stored with the loaded rows.
 - **Row offsets need the same SQL.** SQLite can return `SELECT v` in another order than `SELECT *`. Build every read of a table view with `buildTableSelect`.
+- **The main file alone can be wrong or old.** Always read it with `readDatabaseFiles`, and compare with `node:sqlite` in tests.
+- **After a reload, a row number can be another row.** Never repeat a cell request on the new file.
 - **SQLite runs in a worker** (`src/db/dbWorker.ts`). Never call `SqliteService` from the extension host, it blocks VS Code.
 - **Foreign keys** can have no target column, other casing, many columns, or a missing parent. Use `src/db/foreignKeys.ts`, not raw PRAGMA data.
 - **VS Code also gets webview keys.** Call `stopPropagation()` for a shortcut that VS Code uses too, such as `Cmd+Shift+C`.
