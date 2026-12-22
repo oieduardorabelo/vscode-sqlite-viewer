@@ -1192,6 +1192,52 @@ textarea {
   white-space: nowrap;
 }
 
+.plan-view {
+  padding: 14px 16px;
+}
+
+.plan-view h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.plan-view p {
+  margin: 0 0 10px;
+  color: var(--fg-muted);
+}
+
+.plan-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-list .plan-list {
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.plan-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 5px 8px;
+  border-left: 3px solid transparent;
+  border-radius: 3px;
+}
+
+.plan-step-slow {
+  border-left-color: var(--pk-color);
+  background: color-mix(in srgb, var(--pk-color) 9%, transparent);
+}
+
+.plan-step code {
+  font-family: var(--font-mono);
+}
+
 .query-history {
   width: 260px;
   flex-shrink: 0;

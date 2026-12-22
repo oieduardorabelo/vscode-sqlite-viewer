@@ -287,6 +287,9 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
               db.call('executeQuery', msg.sql, msg.maxRows ?? this.getConfig().maxQueryRows)
             );
 
+          case 'getQueryPlan':
+            return respond(msg.requestId, () => db.call('getQueryPlan', msg.sql));
+
           case 'getTableStats':
             return respond(msg.requestId, () => getTableStats(msg.table));
 

@@ -1,3 +1,4 @@
+import type { QueryPlan } from '../db/queryPlan';
 import type {
   CellDetailRequest,
   CellDetailResponse,
@@ -23,6 +24,7 @@ export type WebviewToExtensionMessage =
   | { type: 'getSchema'; requestId: string; forceRefresh?: boolean }
   | { type: 'getRows'; requestId: string; payload: RowsRequest }
   | { type: 'runQuery'; requestId: string; sql: string; maxRows?: number }
+  | { type: 'getQueryPlan'; requestId: string; sql: string }
   | { type: 'getTableStats'; requestId: string; table: string }
   | { type: 'getCellDetail'; requestId: string; payload: CellDetailRequest }
   | { type: 'export'; requestId: string; request: ExportRequest; format: ExportFormat }
@@ -47,6 +49,7 @@ export type ResponsePayload =
   | SchemaSnapshot
   | RowsResponse
   | QueryResponse
+  | QueryPlan
   | TableStatsResponse
   | CellDetailResponse
   | SaveResult;

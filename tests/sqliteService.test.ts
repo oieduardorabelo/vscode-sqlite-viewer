@@ -1,6 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import initSqlJs from 'sql.js';
+import type { PlanStep } from '../src/db/queryPlan';
 import { SqliteService } from '../src/db/sqliteService';
 import { getForeignKeyJump } from '../src/db/foreignKeys';
 import { buildSelectSql, buildWhereClause } from '../src/db/sqlUtils';
@@ -321,6 +323,84 @@ describe('SqliteService integration', () => {
       { v: 'a\u2028b\nc' },
       { v: 'd' }
     ]);
+  });
+
+  it('exports SQL that gives the same table back', async () => {
+    const setup = `
+      CREATE TABLE "odd ""name""" (
+        id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, b BLOB, anything,
+        twice INTEGER GENERATED ALWAYS AS (i * 2) STORED
+      );
+      INSERT INTO "odd ""name""" (i, r, t, b, anything) VALUES
+        (9223372036854775807, 10.0, 'it''s; -- ok' || char(10) || 'line "2"', x'00FF', 10.0),
+        (-9223372036854775808, 0.1, '001', x'', 10),
+        (NULL, 1.7976931348623157e308, '', NULL, '10'),
+        (0, 9e999, 'zażółć 🎉', x'41', -9e999),
+        (-5, 5e-324, NULL, NULL, 1e21),
+        (1, -0.30000000000000004, 'x', NULL, x'10');
+      CREATE VIEW v AS SELECT id, t AS "a b" FROM "odd ""name""";
+    `;
+    const db = await openSql(setup);
+    const original = new DatabaseSync(':memory:');
+    original.exec(setup);
+    const dump = (from: DatabaseSync, table: string, columns: string[]) =>
+      from.prepare(`SELECT ${columns.map((c, i) => `typeof(${c}) AS t${i}, quote(${c}) AS q${i}`).join(', ')} FROM ${table} ORDER BY id`).all();
+
+    const imported = new DatabaseSync(':memory:');
+    const exported = exportText(db, { source: 'table', table: 'odd "name"' }, 'sql');
+    imported.exec(exported);
+    const columns = ['id', 'i', 'r', 't', 'b', 'anything', 'twice'];
+    const name = '"odd ""name"""';
+    assert.deepEqual(dump(imported, name, columns), dump(original, name, columns));
+    const ddl = (from: DatabaseSync) => from.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table'`).get();
+    assert.deepEqual(ddl(imported), ddl(original));
+
+    imported.exec(exportText(db, { source: 'table', table: 'v' }, 'sql'));
+    assert.deepEqual(dump(imported, 'v', ['id', '"a b"']), dump(original, 'v', ['id', '"a b"']));
+    imported.exec(exportText(db, { source: 'query', sql: 'SELECT id, r AS id, anything FROM "odd ""name"""' }, 'sql'));
+    assert.deepEqual(
+      dump(imported, 'query_result', ['id', 'id_2', 'anything']),
+      dump(original, name, ['id', 'r', 'anything'])
+    );
+    db.dispose();
+    original.close();
+    imported.close();
+  });
+
+  it('exports Markdown tables', () => {
+    const sql = "SELECT 1 AS n, 'a|b' || char(10) || 'c\\d' AS \"x|y\", NULL AS z";
+    assert.equal(
+      exportText(service, { source: 'query', sql }, 'md'),
+      '| n | x\\|y | z |\n| --- | --- | --- |\n| 1 | a\\|b c\\\\d | NULL |\n'
+    );
+  });
+
+  it('marks full table scans in the query plan', () => {
+    const kinds = (sql: string) => {
+      const all: string[] = [];
+      const walk = (steps: PlanStep[]) =>
+        steps.forEach((s) => {
+          all.push(s.kind);
+          walk(s.children);
+        });
+      const plan = service.getQueryPlan(sql);
+      walk(plan.steps);
+      return { fullScans: plan.fullScans, kinds: all };
+    };
+    assert.deepEqual(kinds('SELECT * FROM books'), { fullScans: ['books'], kinds: ['fullScan'] });
+    assert.deepEqual(kinds('SELECT * FROM books WHERE id = 1'), { fullScans: [], kinds: ['search'] });
+    assert.deepEqual(kinds('SELECT * FROM books WHERE author_id = 1'), { fullScans: [], kinds: ['search'] });
+    assert.deepEqual(kinds('SELECT author_id FROM books'), { fullScans: [], kinds: ['indexScan'] });
+    assert.deepEqual(kinds('EXPLAIN QUERY PLAN SELECT * FROM books b ORDER BY title'), {
+      fullScans: ['b'],
+      kinds: ['fullScan', 'sort']
+    });
+    assert.ok(kinds('SELECT * FROM books b JOIN books c ON c.title = b.title').kinds.includes('autoIndex'));
+    const counter = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) SELECT * FROM n';
+    assert.deepEqual(kinds(counter).fullScans, []);
+    assert.deepEqual(kinds('SELECT * FROM (SELECT title FROM books LIMIT 2) s').fullScans, ['books']);
+    assert.deepEqual(kinds("SELECT * FROM json_each('[1]')").fullScans, []);
+    assert.throws(() => service.getQueryPlan('DELETE FROM books'), /Read-only/);
   });
 
   it('shows generated columns with their type', async () => {

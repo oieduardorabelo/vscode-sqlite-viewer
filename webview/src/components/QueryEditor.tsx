@@ -16,9 +16,11 @@ import {
   formatSqlBasic,
   isNumericCell
 } from '../utils/format';
+import type { QueryPlan } from '@shared/db/queryPlan';
 import { host } from '../vscode';
 import { renderCell } from './DataGrid';
 import { ExportMenu } from './ExportMenu';
+import { PlanView } from './PlanView';
 import { SqlInput } from './SqlInput';
 import {
   IconHistory,
@@ -51,6 +53,13 @@ interface QueryEditorProps {
   selectedCellKey: string | null;
 }
 
+type QueryView =
+  | { kind: 'empty' }
+  | { kind: 'running' }
+  | { kind: 'error'; message: string }
+  | { kind: 'rows'; result: QueryResponse; sql: string }
+  | { kind: 'plan'; plan: QueryPlan; sql: string };
+
 export const QueryEditor: React.FC<QueryEditorProps> = ({
   reloadToken,
   schema,
@@ -66,10 +75,10 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   onInspectCell,
   selectedCellKey
 }) => {
-  const [result, setResult] = useState<QueryResponse | null>(null);
-  const [executedSql, setExecutedSql] = useState<string>('');
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [view, setView] = useState<QueryView>({ kind: 'empty' });
+  const running = view.kind === 'running';
+  const result = view.kind === 'rows' ? view.result : null;
+  const executedSql = view.kind === 'rows' ? view.sql : '';
   const [showHistory, setShowHistory] = useState(true);
   const [historyFilter, setHistoryFilter] = useState('');
   const [resultFilter, setResultFilter] = useState('');
@@ -77,70 +86,61 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const show = (next: QueryView) => {
+    setView(next);
+    if (next.kind !== 'running') onResultChange?.(next.kind === 'rows' ? next.result : null);
+  };
+
   const execute = async (overrideSql?: string) => {
     const query = (overrideSql ?? sql).trim();
     if (!query || running) return;
-    setRunning(true);
-    setError(null);
+    show({ kind: 'running' });
     setSort(null);
     setResultFilter('');
 
     const started = performance.now();
+    const addToHistory = (outcome: Pick<QueryHistoryEntry, 'executionMs' | 'rowCount' | 'error'>) => {
+      const entry = { id: `q_${Date.now()}`, sql: query, executedAt: Date.now(), ...outcome };
+      onHistoryChange([entry, ...history.filter((h) => h.sql !== query)].slice(0, 50));
+    };
     try {
-      const res = await host.runQuery(query, maxQueryRows);
-      setResult(res);
-      setExecutedSql(query);
-      onResultChange?.(res);
-
-      const entry: QueryHistoryEntry = {
-        id: `q_${Date.now()}`,
-        sql: query,
-        executedAt: Date.now(),
-        executionMs: res.executionMs,
-        rowCount: res.rowCount
-      };
-      const next = [entry, ...history.filter((h) => h.sql !== query)].slice(0, 50);
-      onHistoryChange(next);
+      const next = await host.runQuery(query, maxQueryRows);
+      show({ kind: 'rows', result: next, sql: query });
+      addToHistory({ executionMs: next.executionMs, rowCount: next.rowCount });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      setError(message);
-      setResult(null);
-      onResultChange?.(null);
-
-      const entry: QueryHistoryEntry = {
-        id: `q_${Date.now()}`,
-        sql: query,
-        executedAt: Date.now(),
-        executionMs: Math.round((performance.now() - started) * 100) / 100,
-        rowCount: 0,
-        error: message
-      };
-      const next = [entry, ...history.filter((h) => h.sql !== query)].slice(0, 50);
-      onHistoryChange(next);
-    } finally {
-      setRunning(false);
+      show({ kind: 'error', message });
+      const executionMs = Math.round((performance.now() - started) * 100) / 100;
+      addToHistory({ executionMs, rowCount: 0, error: message });
     }
   };
+
+  const explain = (query: string) =>
+    host.getQueryPlan(query).then(
+      (plan): QueryView => ({ kind: 'plan', plan, sql: query }),
+      (err: Error): QueryView => ({ kind: 'error', message: err.message })
+    );
 
   // The rows are from the old file now, and the inspector would read other rows from the new one
   const shownTokenRef = useRef(reloadToken);
   useEffect(() => {
     if (shownTokenRef.current === reloadToken) return;
     shownTokenRef.current = reloadToken;
-    if (!result) return;
-    const showResult = (next: QueryResponse | null, message: string | null) => {
-      if (shownTokenRef.current !== reloadToken) return;
-      setResult(next);
-      setError(message);
-      onResultChange?.(next);
+    const showIfCurrent = (next: QueryView) => {
+      if (shownTokenRef.current === reloadToken) show(next);
     };
-    if (result.executionMs > AUTO_RERUN_MAX_MS) {
-      showResult(null, 'The file changed, and this query is slow. Run it again to see new rows.');
+    if (view.kind === 'plan') void explain(view.sql).then(showIfCurrent);
+    if (view.kind !== 'rows') return;
+    if (view.result.executionMs > AUTO_RERUN_MAX_MS) {
+      show({
+        kind: 'error',
+        message: 'The file changed, and this query is slow. Run it again to see new rows.'
+      });
       return;
     }
-    host.runQuery(executedSql, maxQueryRows).then(
-      (next) => showResult(next, null),
-      (err: Error) => showResult(null, err.message)
+    host.runQuery(view.sql, maxQueryRows).then(
+      (next) => showIfCurrent({ kind: 'rows', result: next, sql: view.sql }),
+      (err: Error) => showIfCurrent({ kind: 'error', message: err.message })
     );
   }, [reloadToken]);
 
@@ -234,6 +234,18 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
               <IconPlay />
               <span>{running ? 'Running…' : 'Run'}</span>
             </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={running || !sql.trim()}
+              onClick={() => {
+                show({ kind: 'running' });
+                void explain(sql.trim()).then(show);
+              }}
+              title="Show how SQLite runs this query, and which tables it reads completely"
+            >
+              Explain
+            </button>
 
             <button
               type="button"
@@ -296,7 +308,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
           </div>
         </div>
 
-        {error && <div className="banner banner-error">{error}</div>}
+        {view.kind === 'error' && <div className="banner banner-error">{view.message}</div>}
 
         {result && (
           <div className="toolbar" style={{ padding: '5px 12px' }}>
@@ -328,7 +340,8 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
         )}
 
         <div className="grid-scroll">
-          {!result && !error && !running && (
+          {view.kind === 'plan' && <PlanView plan={view.plan} />}
+          {view.kind === 'empty' && (
             <div className="empty-state">
               <h3>Ready to query</h3>
               <p>

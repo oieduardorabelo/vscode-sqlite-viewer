@@ -15,6 +15,7 @@ const api = {
   getSchema: service.getSchema.bind(service),
   getRows: service.getRows.bind(service),
   executeQuery: service.executeQuery.bind(service),
+  getQueryPlan: service.getQueryPlan.bind(service),
   getColumnStats: service.getColumnStats.bind(service),
   getCellDetail: service.getCellDetail.bind(service),
   exportToFile(request: ExportRequest, format: ExportFormat, file: string): void {

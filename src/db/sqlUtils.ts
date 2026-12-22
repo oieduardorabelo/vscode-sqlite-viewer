@@ -522,6 +522,11 @@ export function bytesToHex(bytes: Uint8Array, maxBytes = bytes.length): string {
   return parts.join(' ');
 }
 
+/** For one cell of a Markdown table. */
+export function escapeMarkdown(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n?|\n/g, ' ');
+}
+
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase());
 
 export function blobLiteral(bytes: Uint8Array): string {

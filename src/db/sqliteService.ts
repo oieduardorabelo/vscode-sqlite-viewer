@@ -11,7 +11,8 @@ import {
   validateReadOnlySql
 } from './sqlUtils';
 import { mergeDatabaseFiles, type DatabaseFiles } from './sidecarFiles';
-import { EXPORT_FORMATS } from './exportFormats';
+import { parseQueryPlan, type QueryPlan } from './queryPlan';
+import { EXPORT_FORMATS, type ExportSource } from './exportFormats';
 import { resolveForeignKeyTargets } from './foreignKeys';
 import type {
   BigIntCell,
@@ -54,11 +55,17 @@ async function getSqlModule(wasmBinary?: Uint8Array): Promise<SqlJsStatic> {
 }
 
 /** Reads the current row without rounding integers over 2^53. */
-function readRow(stmt: Statement): RawValue[] {
+/** Integers come as bigint, so they are not mixed up with reals. */
+function readTypedRow(stmt: Statement): RawValue[] {
   // The type package does not know the config argument yet
   const typed = stmt as unknown as { get(params: null, config: { useBigInt: true }): RawValue[] };
-  return typed.get(null, { useBigInt: true }).map((value) => {
-    if (typeof value !== 'bigint') return value ?? null;
+  return typed.get(null, { useBigInt: true });
+}
+
+/** Integers come as number, and as bigint only when a number would round them. */
+function readRow(stmt: Statement): RawValue[] {
+  return readTypedRow(stmt).map((value) => {
+    if (typeof value !== 'bigint') return value;
     const num = Number(value);
     return Number.isSafeInteger(num) ? num : value;
   });
@@ -275,7 +282,8 @@ export class SqliteService {
           notNull: Number(c.notnull) === 1,
           defaultValue: c.dflt_value === null ? null : String(c.dflt_value),
           pk: Number(c.pk),
-          isForeignKey: fkCols.has(c.name)
+          isForeignKey: fkCols.has(c.name),
+          isGenerated: Number(c.hidden) > 1
         }));
       } catch {
         columns = [];
@@ -772,11 +780,22 @@ export class SqliteService {
     });
   }
 
+  getQueryPlan(sql: string): QueryPlan {
+    const validation = validateReadOnlySql(sql);
+    if (!validation.ok) throw new Error(validation.error);
+    const query = validation.lastStatement.replace(/^\s*EXPLAIN(\s+QUERY\s+PLAN)?\s/i, '');
+    return parseQueryPlan(
+      this.queryObjects<{ id: number; parent: number; detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+    );
+  }
+
   *exportChunks(request: ExportRequest, format: ExportFormat): Generator<string> {
     let sql: string;
     let params: (string | number)[] = [];
+    let table: TableInfo | null = null;
     if (request.source === 'table') {
-      ({ sql, params } = this.buildTableSelect(this.getObjectMeta(request.table), request));
+      table = this.getObjectMeta(request.table);
+      ({ sql, params } = this.buildTableSelect(table, request));
     } else {
       const validation = validateReadOnlySql(request.sql);
       if (!validation.ok) throw new Error(validation.error);
@@ -787,10 +806,15 @@ export class SqliteService {
     const stmt = this.requireDb().prepare(sql);
     try {
       if (params.length > 0) stmt.bind(params);
-      const columns = uniqueNames(stmt.getColumnNames());
-      yield spec.begin(columns);
+      const source: ExportSource = {
+        name: table?.name ?? 'query_result',
+        columns:
+          table?.columns ?? uniqueNames(stmt.getColumnNames()).map((name) => ({ name, isGenerated: false })),
+        createSql: table?.type === 'table' ? table.sql : null
+      };
+      yield spec.begin(source);
       let count = 0;
-      while (stmt.step()) yield spec.row(columns, readRow(stmt), count++);
+      while (stmt.step()) yield spec.row(source, readTypedRow(stmt), count++);
       yield spec.end(count);
     } finally {
       stmt.free();

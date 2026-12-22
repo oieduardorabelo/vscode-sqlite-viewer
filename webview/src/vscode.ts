@@ -1,3 +1,4 @@
+import type { QueryPlan } from '@shared/db/queryPlan';
 import type {
   CellDetailRequest,
   CellDetailResponse,
@@ -140,6 +141,10 @@ class HostBridge {
       sql,
       maxRows
     }));
+  }
+
+  getQueryPlan(sql: string): Promise<QueryPlan> {
+    return this.request((requestId) => ({ type: 'getQueryPlan', requestId, sql }));
   }
 
   getTableStats(table: string): Promise<TableStatsResponse> {

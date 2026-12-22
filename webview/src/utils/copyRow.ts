@@ -1,5 +1,6 @@
 import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type { CellDetailRequest, CellValue } from '@shared/db/types';
+import { escapeMarkdown } from '@shared/db/sqlUtils';
 import { isTruncatedTextCell } from '@shared/db/types';
 import { host } from '../vscode';
 import { cellToPlainString } from './format';
@@ -49,9 +50,6 @@ export async function copyCell(row: GridRow, colIndex: number): Promise<void> {
 }
 
 export type RowCopyFormat = 'json' | 'markdown';
-
-const escapeMarkdown = (s: string) =>
-  s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n?|\n/g, ' ');
 
 const ROW_FORMATS: Record<
   RowCopyFormat,

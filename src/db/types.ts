@@ -47,6 +47,7 @@ export interface ColumnInfo {
   defaultValue: string | null;
   pk: number;
   isForeignKey: boolean;
+  isGenerated: boolean;
 }
 
 export interface ForeignKeyInfo {
@@ -242,7 +243,7 @@ export interface CellDetailResponse {
   totalLength?: number;
 }
 
-export type ExportFormat = 'csv' | 'json';
+export type ExportFormat = 'csv' | 'json' | 'sql' | 'md';
 
 export type ExportRequest =
   | {

@@ -182,6 +182,7 @@ async function pressKey(key) {
 }
 
 const screenshots = process.env.SMOKE_SCREENSHOTS;
+if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
 async function showView(name, ready) {
   await until(`${name} view shows in the light theme`, `
     if (!doc.body.classList.contains('vscode-light')) return false;
@@ -189,7 +190,6 @@ async function showView(name, ready) {
     button('${name}')?.click(); return false;`);
   if (!screenshots) return;
   await sleep(500);
-  fs.mkdirSync(screenshots, { recursive: true });
   await saveScreenshot(path.join(screenshots, `${name.replace(/\W+/g, '-')}.png`));
 }
 const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent === '${name}'`;
@@ -236,6 +236,11 @@ try {
   await until('runs a query after the cancel', `
     if (all('.data-table tbody td').some((td) => td.textContent.trim() === '42')) return true;
     button('Run')?.click(); return false;`);
+  await until('types a query without an index', typeSql('SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.notes;'));
+  await until('Explain marks the full table scan', `
+    if (doc.querySelector('.plan-step-slow')?.textContent.includes('SCAN o')) return true;
+    button('Explain')?.click(); return false;`);
+  if (screenshots) await saveScreenshot(path.join(screenshots, 'Plan.png'));
   await until('types an alias and a dot', typeSql('SELECT o. FROM orders o;', 9));
   await until('suggests columns of that table', `return all('.completion-label').some((e) => e.textContent === 'customer_id');`);
   await pressKey('ArrowDown');
@@ -245,7 +250,6 @@ try {
   if (screenshots) {
     await until('types part of a column', typeSql('SELECT o.status, c.\nFROM orders o JOIN customers c ON c.id = o.customer_id;', 19));
     await until('shows suggestions', `return all('.completion-item').length > 3;`);
-    fs.mkdirSync(screenshots, { recursive: true });
     await saveScreenshot(path.join(screenshots, 'Autocomplete.png'));
   }
   await until('types a query again', typeSql('SELECT 42;'));
