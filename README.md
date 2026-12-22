@@ -2,6 +2,7 @@
 
 A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLite databases — powered by **sql.js (WASM)** and **React + Vite**.
 
+[![VS Code Marketplace](https://img.shields.io/badge/VS%20Code%20Marketplace-Install-007ACC)](https://marketplace.visualstudio.com/items?itemName=oieduardorabelo.sqlite-viewer-grid-sql-er)
 [![GitHub Repository](https://img.shields.io/badge/github-oieduardorabelo%2Fvscode--sqlite--viewer-blue)](https://github.com/oieduardorabelo/vscode-sqlite-viewer)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -42,37 +43,22 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 
 ## Installation
 
-### Option 1: Build & Install Locally from Source
+Install [**SQLite Viewer: Grid, SQL & ER Diagram**](https://marketplace.visualstudio.com/items?itemName=oieduardorabelo.sqlite-viewer-grid-sql-er) from the VS Code Marketplace:
 
 ```bash
-git clone https://github.com/oieduardorabelo/vscode-sqlite-viewer.git
-cd vscode-sqlite-viewer
-npm install
-npm run build
-npm test
-npm run package
-code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force
+code --install-extension oieduardorabelo.sqlite-viewer-grid-sql-er
 ```
 
-Then reload your VS Code window (`Cmd+Shift+P` → **Developer: Reload Window**).
+Or in VS Code, open the **Extensions** sidebar, search for `oieduardorabelo.sqlite-viewer-grid-sql-er`, and click **Install**.
 
-### Option 2: Install a Prebuilt `.vsix`
-
-```bash
-code --install-extension path/to/sqlite-viewer-grid-sql-er-0.2.0.vsix
-```
-
-Or in VS Code: **Extensions** sidebar → **`⋯`** → **Install from VSIX...**
+To build it yourself, see [Development](#development).
 
 ## Usage
 
 - Click any `.sqlite`, `.sqlite3`, `.db`, `.db3`, or `.s3db` file in the Explorer — it opens automatically in **SQLite Viewer**.
 - Or run **`SQLite Viewer: Open Database...`** from the Command Palette.
 - Or right-click a database file in the Explorer → **Open with SQLite Viewer**.
-- Try it immediately on the included sample database [samples/demo.sqlite](samples/demo.sqlite):
-  ```bash
-  code samples/demo.sqlite
-  ```
+- No database at hand? Download [samples/demo.sqlite](https://github.com/oieduardorabelo/vscode-sqlite-viewer/raw/main/samples/demo.sqlite) and open it.
 
 ### Keyboard Shortcuts
 
@@ -97,6 +83,8 @@ Or in VS Code: **Extensions** sidebar → **`⋯`** → **Install from VSIX...**
 ## Development
 
 ```bash
+git clone https://github.com/oieduardorabelo/vscode-sqlite-viewer.git
+cd vscode-sqlite-viewer
 npm install
 npm run create-sample-db   # regenerates samples/demo.sqlite
 npm run typecheck          # strict TS check (extension host + webview)
@@ -105,6 +93,8 @@ npm test                   # unit + integration tests (node --test)
 npm run package            # builds the .vsix
 npm run test:smoke -- *.vsix  # opens the .vsix in a real VS Code and clicks through it
 ```
+
+To install your own build, run `npm run build && npm run package`, then `code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force`, and reload the VS Code window.
 
 Press **F5** in VS Code to launch an Extension Development Host pre-opened with `samples/demo.sqlite`.
 
