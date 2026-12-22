@@ -45,6 +45,7 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
   - The inspector read a different row than the grid for indexed columns, because `SELECT v` used the index order.
   - sql.js rounds integers over 2^53, unless it is asked for `bigint`.
   - Exported SVG must have no `color-mix()` or CSS variables: other viewers can not read them.
+- `v0.3.0`: SQL autocomplete. `document.execCommand('insertText')` keeps undo in a textarea, a new `value` does not.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external

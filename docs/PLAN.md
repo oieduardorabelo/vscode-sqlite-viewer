@@ -86,8 +86,8 @@ Status: `todo`, `doing`, `done` (published and seen live).
 
 | Version | Content | Done when | Status |
 |---|---|---|---|
-| 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | doing |
-| 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | todo |
+| 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | done |
+| 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | doing |
 | 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | todo |
 | 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | todo |
 | 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | todo |
@@ -106,3 +106,9 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 - Cancel stops the worker and opens the file again (0.06 s at 444 MB, 1 s at 1.8 GB). sql.js has no way to interrupt a query.
 - Times per size are in the README. Peak memory with stats: 0.6 GB (45 MB file), 1.3 GB (134 MB), 3.7 GB (444 MB), 13 GB (1.8 GB). Most of it is `COUNT(DISTINCT)`.
 - Exports go to a temp file in chunks, then to the target, so a failed export leaves no half file.
+- CI uses the Intel Mac runner. Jobs for the arm64 one waited 15 minutes and failed, because GitHub had no free machine.
+
+**0.3.0**
+
+- Autocomplete is pure logic in `src/db/sqlComplete.ts`, with no parser library. The tests run each accepted suggestion in SQLite.
+- It is off where it would take keys from the user: after a complete word, in strings and comments, and for one letter after a table name (this is an alias).

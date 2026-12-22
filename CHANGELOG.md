@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **SQL autocomplete:** suggestions for tables, views, columns, functions, and keywords while you type. It knows aliases (`o.`), subqueries, and `WITH`, and adds quotes to names that need them.
+- **SQL editor:** `Tab` can be undone, and `Shift+Tab` moves the focus out of the editor.
+
 ## 0.2.2
 
 **New**

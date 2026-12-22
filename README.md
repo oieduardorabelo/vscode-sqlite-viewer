@@ -33,6 +33,7 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 - **Open in SQL**: Send the current table view (search, filters, sort) to the SQL editor, or use **Query this value** in the Cell Inspector.
 - **Keyboard Navigation**: Click a cell in the grid and use Arrow keys to move, `Cmd/Ctrl+C` to copy the active cell, `Cmd/Ctrl+Shift+C` to copy the entire row as JSON, and `Esc` to close the inspector.
 - **Cell Inspector**: Side drawer for inspecting NULLs, numbers (with Unix epoch timestamp hint & hex), long text, pretty/raw JSON, URLs, BLOB hex + ASCII dumps, inline image previews, and one-click **Copy Row (JSON / Markdown)**.
+- **SQL Autocomplete**: Tables, views, columns, functions, and keywords while you type. It knows aliases, subqueries, and `WITH`, and quotes names such as `"order items"` for you.
 - **SQL Query Editor**: Run read-only queries (`Cmd/Ctrl+Enter`), basic SQL formatting (`Cmd/Ctrl+Shift+F`), schema snippets, execution timing, persistent per-file history, sortable/filterable results, and CSV/JSON export.
 - **Interactive ER Diagram**: Auto-laid-out SVG schema graph with FK edges, draggable table cards, pan/zoom/fit, hover highlighting, compact/full toggle, views toggle, double-click jump-to-table, and SVG export.
 - **Summary Stats & Charts**: Per-column cardinality, null %, min/max/avg/median/sum, numeric histograms, categorical top-value bars, and a **Quick Chart Builder** (Bar / Line / Histogram) for tables or your latest SQL query result.
@@ -70,6 +71,8 @@ To build it yourself, see [Development](#development).
 | Data Grid / SQL | `Esc` | Close Cell Inspector |
 | SQL Editor | `Cmd/Ctrl + Enter` | Run read-only SQL query |
 | SQL Editor | `Cmd/Ctrl + Shift + F` | Basic SQL format |
+| SQL Editor | `Ctrl + Space` | Show suggestions |
+| Suggestions | `↑` `↓`, `Enter` or `Tab`, `Esc` | Move, accept, close |
 | SQL Editor | `Tab` | Insert 2 spaces |
 
 ### Configuration Settings
