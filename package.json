@@ -37,11 +37,21 @@
         "viewType": "sqliteViewer.database",
         "displayName": "SQLite Viewer",
         "selector": [
-          { "filenamePattern": "*.sqlite" },
-          { "filenamePattern": "*.sqlite3" },
-          { "filenamePattern": "*.db" },
-          { "filenamePattern": "*.db3" },
-          { "filenamePattern": "*.s3db" }
+          {
+            "filenamePattern": "*.sqlite"
+          },
+          {
+            "filenamePattern": "*.sqlite3"
+          },
+          {
+            "filenamePattern": "*.db"
+          },
+          {
+            "filenamePattern": "*.db3"
+          },
+          {
+            "filenamePattern": "*.s3db"
+          }
         ],
         "priority": "default"
       }
@@ -72,7 +82,13 @@
       "properties": {
         "sqliteViewer.defaultPageSize": {
           "type": "number",
-          "enum": [25, 50, 100, 250, 500],
+          "enum": [
+            25,
+            50,
+            100,
+            250,
+            500
+          ],
           "default": 100,
           "description": "Default number of rows per page in the table data grid."
         },
@@ -101,6 +117,7 @@
     "dev:webview": "vite --config webview/vite.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
     "test": "node scripts/runTests.mjs",
+    "test:smoke": "node scripts/smokeTest.mjs",
     "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --no-rewrite-relative-links",
     "create-sample-db": "node scripts/createSampleDb.mjs"
   },
@@ -114,6 +131,7 @@
     "@types/sql.js": "^1.4.9",
     "@types/vscode": "^1.85.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "@vscode/test-electron": "^4.0.0",
     "esbuild": "^0.25.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

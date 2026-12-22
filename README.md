@@ -102,6 +102,8 @@ npm run create-sample-db   # regenerates samples/demo.sqlite
 npm run typecheck          # strict TS check (extension host + webview)
 npm run build              # esbuild extension + sql-wasm.wasm + vite webview
 npm test                   # unit + integration tests (node --test)
+npm run package            # builds the .vsix
+npm run test:smoke -- *.vsix  # opens the .vsix in a real VS Code and clicks through it
 ```
 
 Press **F5** in VS Code to launch an Extension Development Host pre-opened with `samples/demo.sqlite`.

@@ -1,0 +1,172 @@
+// Installs the .vsix in a real VS Code with an empty profile, and drives the webview over the DevTools protocol.
+// Usage: node scripts/smokeTest.mjs <file.vsix>
+// VSCODE_VERSION picks the version to download, VSCODE_PATH uses an installed one.
+import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath } from '@vscode/test-electron';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const TIMEOUT_MS = 45_000;
+const vsix = path.resolve(process.argv[2] ?? '');
+assert.ok(vsix.endsWith('.vsix') && fs.existsSync(vsix), 'Pass the path of a .vsix file');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function freePort() {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function callDevTools(target, method, params) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('DevTools call timed out')), 5000);
+      ws.onerror = () => reject(new Error('DevTools connection failed'));
+      ws.onclose = () => reject(new Error('DevTools connection closed'));
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            id: 1,
+            method,
+            params
+          })
+        );
+      ws.onmessage = ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id !== 1) return;
+        clearTimeout(timer);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+async function evaluate(target, expression) {
+  const res = await callDevTools(target, 'Runtime.evaluate', { expression, returnByValue: true });
+  if (res.exceptionDetails) {
+    throw new Error(res.exceptionDetails.exception?.description ?? res.exceptionDetails.text);
+  }
+  return res.result.value;
+}
+
+// Extension UI lives in an iframe inside the webview iframe
+const inWebview = (body) => `(() => {
+  const doc = document.querySelector('iframe')?.contentDocument;
+  if (!doc) return null;
+  const all = (s) => [...doc.querySelectorAll(s)];
+  ${body}
+})()`;
+
+const executable =
+  process.env.VSCODE_PATH ?? (await downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable'));
+// Short path: VS Code puts a unix socket in the profile folder, and long paths fail
+const tmp = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'svs-'));
+const db = path.join(tmp, 'demo.sqlite');
+fs.copyFileSync('samples/demo.sqlite', db);
+
+const port = await freePort();
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (key.startsWith('VSCODE_') || key === 'ELECTRON_RUN_AS_NODE') delete env[key];
+}
+const profile = [
+  `--user-data-dir=${path.join(tmp, 'user')}`,
+  `--extensions-dir=${path.join(tmp, 'ext')}`
+];
+execFileSync(
+  resolveCliPathFromVSCodeExecutablePath(executable),
+  [...profile, '--install-extension', vsix],
+  { env, stdio: 'inherit', timeout: TIMEOUT_MS }
+);
+const log = fs.openSync(path.join(tmp, 'vscode.log'), 'w');
+const vscode = spawn(
+  executable,
+  [
+    db,
+    ...profile,
+    `--remote-debugging-port=${port}`,
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-updates',
+    '--disable-telemetry',
+    '--disable-workspace-trust',
+    '--skip-welcome',
+    '--skip-release-notes'
+  ],
+  { env, stdio: ['ignore', log, log] }
+);
+let stopped = null;
+const exited = new Promise((resolve) => {
+  vscode.once('exit', (code, signal) => resolve((stopped = `VS Code exited (${code ?? signal})`)));
+  vscode.once('error', (err) => resolve((stopped = err.message)));
+});
+
+const listTargets = async () => (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+
+async function saveScreenshot(file) {
+  const page = (await listTargets()).find((t) => t.type === 'page');
+  const { data } = await callDevTools(page, 'Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(file, Buffer.from(data, 'base64'));
+  console.error(`Screenshot: ${file}`);
+}
+
+const deadline = Date.now() + TIMEOUT_MS;
+/** Retries until the check returns a truthy value. */
+async function until(label, body) {
+  let last;
+  while (Date.now() < deadline) {
+    if (stopped) throw new Error(`${label}: ${stopped}`);
+    try {
+      const targets = await listTargets();
+      last = targets.map((t) => `${t.type} ${t.url.slice(0, 60)}`);
+      for (const target of targets.filter((t) => t.url.startsWith('vscode-webview://'))) {
+        const value = await evaluate(target, inWebview(body));
+        if (value) {
+          console.log(`✔ ${label}`);
+          return value;
+        }
+      }
+    } catch (err) {
+      last = err.message;
+    }
+    await sleep(250);
+  }
+  throw new Error(`Timed out: ${label}. Last state: ${JSON.stringify(last)}`);
+}
+
+const selectTable = (name) =>
+  `const item = all('.sidebar *').find((e) => !e.children.length && e.textContent.trim() === '${name}');
+   item?.click(); return Boolean(item);`;
+const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent === '${name}'`;
+
+let failed = false;
+try {
+  await until('opens the database in the custom editor', selectTable('orders'));
+  await until('loads rows through the extension host', `return ${heading('orders')} && all('.fk-jump-btn').length > 0;`);
+  await until('has a foreign-key jump', `all('.fk-jump-btn')[0].click(); return true;`);
+  await until(
+    'jump shows one parent row',
+    `return ${heading('customers')} && all('.data-table tbody tr').length === 1;`
+  );
+} catch (err) {
+  failed = true;
+  console.error(err.message);
+  if (!stopped) await saveScreenshot('smoke-failure.png').catch((e) => console.error(e.message));
+  console.error(fs.readFileSync(path.join(tmp, 'vscode.log'), 'utf8').slice(-4000));
+} finally {
+  vscode.kill();
+  await Promise.race([exited, sleep(5000)]);
+  if (!stopped) vscode.kill('SIGKILL');
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+}
+process.exit(failed ? 1 : 0);
