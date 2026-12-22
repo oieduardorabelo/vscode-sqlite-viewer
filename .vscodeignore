@@ -12,6 +12,4 @@ tsconfig.json
 esbuild.mjs
 package-lock.json
 **/*.ts
-!dist/**
-!media/icon.png
 dist/**/*.map
