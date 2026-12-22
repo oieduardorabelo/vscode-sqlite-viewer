@@ -90,13 +90,14 @@ Status: `todo`, `doing`, `done` (published and seen live).
 | 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | done |
 | 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | done |
 | 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | done |
-| 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | ready, the owner publishes |
+| 0.6.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test | done |
+| 1.0.0 | No new features planned, only what real use finds | The owner tried it on real databases, and decides to publish | todo |
 
 Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 
 ### Needs the owner
 
-- **Publish 1.0.0:** GitHub **Actions → Publish**, branch `main`, bump `major`. The notes are ready in `CHANGELOG.md`.
+- **Publish 1.0.0, when you want:** first add notes under `## Unreleased` in `CHANGELOG.md`, then GitHub **Actions → Publish**, branch `main`, bump `major`.
 - **Real use:** open some of your own databases, best one that an app writes to at the same time. All tests use the demo file or made-up data.
 - **Real screen reader:** names, roles and keys are tested, but nobody listened to it with VoiceOver or NVDA yet.
 - **Open VSX** (Cursor, VSCodium): needs your account and token. Not in this plan.
@@ -129,7 +130,7 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 - A SQL export has the `CREATE TABLE`, the rows, and the indexes. Not included: triggers. The `rowid` is only written for FTS tables, where other tables point to it. In a normal table without `INTEGER PRIMARY KEY` it is not data: `VACUUM` can change it, and `.dump` leaves it out too.
 - The plan marks a full scan of a normal table, and a temporary index. For virtual tables SQLite does not say it, so the plan does not either.
 
-**1.0.0**
+**0.6.0**
 
 - The ER layout is in the workspace state of VS Code, one per file. New tables go below the saved ones, and removed tables are ignored.
 - Charts use the first 1,000 rows of a table and say so. Their numbers are exact, also for integers over 2^53. BLOBs and long texts are grouped by a hash of the full value, because the grid only has their start.

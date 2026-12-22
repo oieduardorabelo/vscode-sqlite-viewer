@@ -48,7 +48,7 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
 - `v0.3.0`: SQL autocomplete. `document.execCommand('insertText')` keeps undo in a textarea, a new `value` does not.
 - `v0.4.0`: `-wal` and `-journal` support, automatic reload. sql.js can not open a file in WAL mode, so bytes 18 and 19 of the copy are set to 1.
 - `v0.5.0`: query plan, SQL and Markdown export. sql.js removed a byte order mark at the start of a text, because of its default `TextDecoder`.
-- `v1.0.0`: keyboard and screen reader support, saved ER layout, smoke test for all features. `files.simpleDialog.enable` turns the save dialog into HTML, so a test can use it.
+- `v0.6.0`: keyboard and screen reader support, saved ER layout, smoke test for all features. `files.simpleDialog.enable` turns the save dialog into HTML, so a test can use it.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external
