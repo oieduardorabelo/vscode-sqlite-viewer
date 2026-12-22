@@ -296,7 +296,7 @@ describe('SqliteService integration', () => {
       CREATE TABLE t (v INTEGER);
       INSERT INTO t VALUES (9223372036854775807), (9223372036854775807);
     `);
-    assert.ok(db.getColumnStats('t', 'v').numeric!.sum > 1.8e19);
+    assert.equal(db.getColumnStats('t', 'v').numeric!.sum, 18446744073709551614);
     db.dispose();
   });
 
@@ -369,6 +369,57 @@ describe('SqliteService integration', () => {
     db.dispose();
     original.close();
     imported.close();
+  });
+
+  it('has the same stats as SQLite, without rounding', async () => {
+    const db = await openSql(`
+      CREATE TABLE n (small REAL, big INTEGER, inf REAL, huge INTEGER);
+      INSERT INTO n VALUES (0.00001, 9007199254740993, 9e999, 9223372036854775807),
+        (0.00002, 9007199254740995, 1.0, 9223372036854775807), (0.00003, 9007199254740997, 2.0, 1);
+    `);
+    const [small, big, inf, huge] = ['small', 'big', 'inf', 'huge'].map((c) => db.getColumnStats('n', c).numeric!);
+    const digits = (d: string) => ({ kind: 'bigint', digits: d });
+    assert.deepEqual([small.min, small.median, small.max], [0.00001, 0.00002, 0.00003]);
+    assert.ok(Math.abs(small.avg - 0.00002) < 1e-15 && Math.abs(Number(small.sum) - 0.00006) < 1e-15);
+    assert.equal(new Set(small.histogram.map((b) => b.label)).size, small.histogram.length);
+    assert.deepEqual([big.min, big.median, big.max], ['9007199254740993', '9007199254740995', '9007199254740997'].map(digits));
+    assert.deepEqual(big.histogram.map((b) => [b.label, b.count]).filter(([, n]) => n), [['9007199254740993', 1], ['9007199254740995', 1], ['9007199254740997', 1]]);
+    assert.equal(huge.histogram.reduce((n, b) => n + b.count, 0), 3);
+    assert.deepEqual(big.sum, digits('27021597764222985'));
+    assert.deepEqual([inf.max, inf.sum, inf.median, inf.histogram], [Infinity, Infinity, 2, []]);
+    const mixed = await openSql('CREATE TABLE m (v, r); INSERT INTO m VALUES (-9007199254740991, 999999999999999.9), (9007199254740993, 999999999999999.9);');
+    assert.equal(mixed.getColumnStats('m', 'v').numeric!.median, 1);
+    assert.equal(mixed.getColumnStats('m', 'r').numeric!.max, 999999999999999.9);
+    mixed.dispose();
+    // More than 64 bits: the nearest real number, like TOTAL()
+    assert.equal(huge.sum, 18446744073709551615);
+    db.dispose();
+  });
+
+  it('exports the rowid of a full-text table', async () => {
+    const db = await openSql(`
+      CREATE VIRTUAL TABLE notes USING /* x */ fts4(rowid, body);
+      INSERT INTO notes (docid, rowid, body) VALUES (42, 1, 'first'), (7, 2, 'second');
+    `);
+    const imported = new DatabaseSync(':memory:');
+    imported.exec(exportText(db, { source: 'table', table: 'notes' }, 'sql'));
+    assert.deepEqual(
+      imported.prepare("SELECT docid AS id FROM notes WHERE notes MATCH 'first'").all().map((r) => r.id),
+      [42]
+    );
+    imported.close();
+    db.dispose();
+  });
+
+  it('gives BLOBs and long texts with the same preview a different hash', async () => {
+    const db = await openSql(`CREATE TABLE t (v);
+      INSERT INTO t VALUES (zeroblob(99) || x'01'), (CAST(zeroblob(99) || x'01' AS BLOB)), (CAST(zeroblob(99) || x'02' AS BLOB)),
+        (printf('%3000s', 'a')), (printf('%3000s', 'b')), (printf('%3000s', 'b'));`);
+    const cells = db.getRows({ table: 't', page: 1, pageSize: 10 }).rows.map(([c]) => c as { hash?: string });
+    assert.notEqual(cells[1].hash, cells[2].hash);
+    assert.notEqual(cells[3].hash, cells[4].hash);
+    assert.equal(cells[4].hash, cells[5].hash);
+    db.dispose();
   });
 
   it('exports Markdown tables', () => {

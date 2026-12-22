@@ -126,12 +126,13 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 **0.5.0**
 
 - The tests import the exported SQL with real SQLite (`node:sqlite`), and compare value, type and bytes of every cell. sql.js gives integers as `bigint` and reals as `number`, so `10` and `10.0` stay different.
-- A SQL export has the `CREATE TABLE`, the rows, and the indexes. Not included: triggers, and hidden `rowid` values (this matters for FTS tables, where other tables point to the `rowid`).
+- A SQL export has the `CREATE TABLE`, the rows, and the indexes. Not included: triggers. The `rowid` is only written for FTS tables, where other tables point to it. In a normal table without `INTEGER PRIMARY KEY` it is not data: `VACUUM` can change it, and `.dump` leaves it out too.
 - The plan marks a full scan of a normal table, and a temporary index. For virtual tables SQLite does not say it, so the plan does not either.
 
 **1.0.0**
 
 - The ER layout is in the workspace state of VS Code, one per file. New tables go below the saved ones, and removed tables are ignored.
-- Charts use the first 1,000 rows of a table and say so. Integers over 2^53 are rounded in charts, because a chart can not show the difference.
+- Charts use the first 1,000 rows of a table and say so. Their numbers are exact, also for integers over 2^53. BLOBs and long texts are grouped by a hash of the full value, because the grid only has their start.
+- No data bugs are known.
 - The smoke test covers each feature in VS Code stable on 3 systems, and in 1.85 on Linux. It compares exported files with the database, and it fails when a control has no accessible name.
 - The README pictures come from the smoke test, so they always show the real extension.

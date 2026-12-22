@@ -7,7 +7,7 @@ import type {
   SchemaSnapshot,
   TableStatsResponse
 } from '@shared/db/types';
-import { AUTO_RERUN_MAX_MS, cellToNumber, cellToPlainString, formatCount, formatNumber, formatNumericCell } from '../utils/format';
+import { AUTO_RERUN_MAX_MS, formatCount, formatExact, formatNumber, formatNumericCell } from '../utils/format';
 import { buildChartSeries, chartRange, type Aggregate, type ChartSeries, type ChartType } from '../utils/chartSeries';
 import { host } from '../vscode';
 import { IconRefresh } from './Icons';
@@ -27,7 +27,7 @@ interface ChartData {
 }
 
 function describeSample({ rows, totalRows }: ChartData, series: ChartSeries): string {
-  const { points, totalPoints, skippedRows } = series;
+  const { points, totalPoints } = series;
   const count = formatNumber(rows.length);
   const used =
     totalRows === rows.length
@@ -35,8 +35,7 @@ function describeSample({ rows, totalRows }: ChartData, series: ChartSeries): st
       : `First ${count} of ${totalRows === null ? 'more' : formatNumber(totalRows)} rows`;
   return [
     used,
-    points.length < totalPoints && `${points.length} of ${formatNumber(totalPoints)} groups`,
-    skippedRows > 0 && `without ${formatCount(skippedRows, 'row')} with BLOBs or long text`
+    points.length < totalPoints && `${points.length} of ${formatNumber(totalPoints)} groups`
   ]
     .filter(Boolean)
     .join(' · ');
@@ -233,11 +232,11 @@ const ColumnStatCard: React.FC<{ col: ColumnStats }> = ({ col }) => {
             </div>
             <div className="kpi">
               <div className="kpi-label">Median</div>
-              <div className="kpi-value">{formatNumber(col.numeric.median)}</div>
+              <div className="kpi-value">{formatNumericCell(col.numeric.median)}</div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Sum</div>
-              <div className="kpi-value">{formatNumber(col.numeric.sum)}</div>
+              <div className="kpi-value">{formatNumericCell(col.numeric.sum)}</div>
             </div>
           </>
         )}
@@ -298,7 +297,7 @@ const HistogramSvg: React.FC<{ bins: NumericHistogramBin[] }> = ({ bins }) => {
   return (
     <svg
       role="img"
-      aria-label={`Histogram: ${bins.map((b) => `${b.min} to ${b.max}: ${b.count} rows`).join(', ')}`}
+      aria-label={`Histogram: ${bins.map((b) => `${formatNumericCell(b.min)} to ${formatNumericCell(b.max)}: ${b.count} rows`).join(', ')}`}
       viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
       {bins.map((bin, i) => {
         const bh = (bin.count / maxCount) * innerH;
@@ -316,7 +315,7 @@ const HistogramSvg: React.FC<{ bins: NumericHistogramBin[] }> = ({ bins }) => {
               fillOpacity={0.85}
             >
               <title>
-                [{bin.min} – {bin.max}]: {formatCount(bin.count, 'row')}
+                [{formatNumericCell(bin.min)} – {formatNumericCell(bin.max)}]: {formatCount(bin.count, 'row')}
               </title>
             </rect>
             {(i === 0 || i === bins.length - 1 || i === Math.floor(bins.length / 2)) && (
@@ -400,7 +399,7 @@ const QuickChartBuilder: React.FC<{
   const series = useMemo(() => {
     const x = dataset?.columns.indexOf(xCol) ?? -1;
     const y = dataset?.columns.indexOf(yCol) ?? -1;
-    if (!dataset || x < 0) return { points: [], totalPoints: 0, skippedRows: 0 };
+    if (!dataset || x < 0) return { points: [], totalPoints: 0 };
     return buildChartSeries(dataset.rows, { type: chartType, aggregate: agg, x, y });
   }, [dataset, xCol, yCol, agg, chartType]);
   const { points } = series;
@@ -413,7 +412,9 @@ const QuickChartBuilder: React.FC<{
   const padB = 56;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padT - padB;
-  const yOf = (value: number) => padT + ((range.max - value) / (range.max - range.min)) * plotH;
+  // Infinity is drawn at the edge
+  const clamp = (value: number) => Math.min(range.max, Math.max(range.min, value));
+  const yOf = (value: number | bigint) => padT + ((range.max - clamp(Number(value))) / (range.max - range.min)) * plotH;
 
   return (
     <div className="chart-builder">
@@ -496,7 +497,7 @@ const QuickChartBuilder: React.FC<{
       ) : (
         <svg
           role="img"
-          aria-label={points.map((p) => `${p.label}: ${formatNumber(p.value)}`).join(', ')}
+          aria-label={points.map((p) => `${p.label}: ${formatExact(p.value)}`).join(', ')}
           viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: '100%', maxHeight: 360, display: 'block' }}>
           {/* Gridlines */}
           {[0, 0.25, 0.5, 0.75, 1].map((t) => {
@@ -546,7 +547,7 @@ const QuickChartBuilder: React.FC<{
                   <g key={`${s.label}_${i}`}>
                     <circle cx={x} cy={y} r={3.5} fill="var(--accent)">
                       <title>
-                        {s.label}: {formatNumber(s.value)}
+                        {s.label}: {formatExact(s.value)}
                       </title>
                     </circle>
                     {(points.length <= 12 || i % Math.ceil(points.length / 10) === 0) && (
@@ -583,7 +584,7 @@ const QuickChartBuilder: React.FC<{
                     fillOpacity={0.88}
                   >
                     <title>
-                      {s.label}: {formatNumber(s.value)}
+                      {s.label}: {formatExact(s.value)}
                     </title>
                   </rect>
                   <text

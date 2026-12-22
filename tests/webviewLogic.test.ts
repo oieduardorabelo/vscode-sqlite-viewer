@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { TableInfo } from '../src/db/types';
 import { buildChartSeries, chartRange } from '../webview/src/utils/chartSeries';
-import { formatCount, formatNumber } from '../webview/src/utils/format';
+import { formatCount, formatExact, formatNumber } from '../webview/src/utils/format';
 import { moveInGrid } from '../webview/src/utils/gridKeys';
 import { applySavedPositions, computeErLayout } from '../webview/src/utils/layout';
 
@@ -44,12 +44,41 @@ describe('chart data', () => {
   });
 
   it('keeps values apart that look the same', () => {
-    const blob = { kind: 'blob' as const, byteLength: 99, hexPreview: '01' };
-    const { points, skippedRows } = buildChartSeries([[null], ['(NULL)'], [blob], [blob]], {
-      type: 'bar', aggregate: 'count', x: 0, y: 0
-    });
-    assert.deepEqual(points.map((p) => p.value), [1, 1]);
-    assert.equal(skippedRows, 2);
+    const blob = (hash: string) => ({ kind: 'blob' as const, byteLength: 99, hexPreview: '01', hash });
+    const text = (hash: string) => ({ kind: 'text_truncated' as const, preview: 'same', totalLength: 3000, hash });
+    const cells = [null, '(NULL)', blob('a1'), blob('b2'), blob('b2'), text('c3'), text('d4')];
+    const { points } = buildChartSeries(cells.map((c) => [c]), { type: 'bar', aggregate: 'count', x: 0, y: 0 });
+    assert.deepEqual(points.map((p) => p.value), [2, 1, 1, 1, 1, 1]);
+    assert.equal(new Set(points.map((p) => p.label)).size, 5, 'only NULL and its text have the same label');
+  });
+
+  it('keeps all digits of large integers', () => {
+    const big = (digits: string) => ({ kind: 'bigint' as const, digits });
+    const cells = [['a', big('9007199254740993')], ['a', '9007199254740995'], ['a', 1]] as [string, never][];
+    const value = (aggregate: 'sum' | 'min' | 'max') =>
+      buildChartSeries(cells, { type: 'bar', aggregate, x: 0, y: 1 }).points[0].value;
+    assert.equal(value('sum'), 18014398509481989n);
+    assert.equal(value('max'), 9007199254740995n);
+    assert.equal(value('min'), 1);
+    const third = [['a', big('9007199254740993')], ['a', 0], ['a', 0]] as [string, never][];
+    assert.equal(buildChartSeries(third, { type: 'bar', aggregate: 'avg', x: 0, y: 1 }).points[0].value, 3002399751580331);
+    assert.equal(formatNumber(value('max')), 9007199254740995n.toLocaleString());
+
+    const near = ['9007199254740993', '9007199254740995', '9007199254740995'].map((d) => [big(d)]);
+    assert.deepEqual(buildChartSeries(near, { type: 'histogram', aggregate: 'count', x: 0, y: 0 }).points, [
+      { label: '9007199254740993', value: 1 },
+      { label: '9007199254740994', value: 0 },
+      { label: '9007199254740995', value: 2 }
+    ]);
+  });
+
+  it('does not read text such as 0x10 as a number', () => {
+    const rows = [['a', '0x10'], ['a', ' 2.5 '], ['a', '1e1'], ['a', 'x']];
+    const huge = buildChartSeries([[0], ['1'.repeat(400)], ['9'.repeat(30)]], { type: 'histogram', aggregate: 'count', x: 0, y: 0 });
+    assert.equal(huge.points.reduce((n, p) => n + Number(p.value), 0), 2, 'Infinity has no bin');
+    const mixed = [['a', { kind: 'bigint' as const, digits: '9007199254740993' }], ['a', { kind: 'bigint' as const, digits: '-9007199254740992' }], ['a', 0.5]] as [string, never][];
+    assert.equal(buildChartSeries(mixed, { type: 'bar', aggregate: 'sum', x: 0, y: 1 }).points[0].value, 1.5);
+    assert.equal(buildChartSeries(rows, { type: 'bar', aggregate: 'sum', x: 0, y: 1 }).points[0].value, 12.5);
   });
 
   it('sorts a line by number', () => {
@@ -73,7 +102,7 @@ describe('chart data', () => {
     const small = Array.from({ length: 30 }, (_, i) => [0.01 + i / 10000]);
     const { points } = buildChartSeries(small, { type: 'histogram', aggregate: 'count', x: 0, y: 0 });
     assert.equal(new Set(points.map((p) => p.label)).size, points.length);
-    assert.equal(points.reduce((n, p) => n + p.value, 0), 30);
+    assert.equal(points.reduce((n, p) => n + Number(p.value), 0), 30);
   });
 });
 
@@ -82,6 +111,9 @@ describe('numbers as text', () => {
     assert.equal(formatNumber(0.00001234), 0.00001234.toLocaleString(undefined, { maximumSignificantDigits: 4 }));
     assert.notEqual(formatNumber(-0.00001), '0');
     assert.equal(formatNumber(0), '0');
+    const exact = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 10 });
+    for (const n of [1.00001, 0.123456789, 5411.76]) assert.equal(formatExact(n), exact(n));
+    assert.equal(formatExact(0.1 + 0.2), exact(0.3));
   });
   it('has the right plural', () => {
     assert.deepEqual([0, 1, 2].map((n) => formatCount(n, 'row')), ['0 rows', '1 row', '2 rows']);

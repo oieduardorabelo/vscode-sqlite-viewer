@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import initSqlJs, { type Database, type SqlJsStatic, type SqlValue, type Statement } from 'sql.js';
 import {
   buildWhereClause,
@@ -12,7 +13,8 @@ import {
 } from './sqlUtils';
 import { mergeDatabaseFiles, type DatabaseFiles } from './sidecarFiles';
 import { parseQueryPlan, type QueryPlan } from './queryPlan';
-import { EXPORT_FORMATS, type ExportSource } from './exportFormats';
+import { EXPORT_FORMATS, sqlLiteral, type ExportSource } from './exportFormats';
+import { distance, isWhole, planBins, simplify, type Numeric } from './histogram';
 import { resolveForeignKeyTargets } from './foreignKeys';
 import type {
   BigIntCell,
@@ -83,6 +85,9 @@ function readRow(stmt: Statement): RawValue[] {
   });
 }
 
+const hashOf = (value: string | Uint8Array) =>
+  createHash('sha256').update(value).digest('hex').slice(0, 32);
+
 function serializeCell(value: RawValue): CellValue {
   if (value === null) return null;
   if (typeof value === 'number') return value;
@@ -92,7 +97,8 @@ function serializeCell(value: RawValue): CellValue {
       return {
         kind: 'text_truncated',
         preview: value.slice(0, MAX_GRID_TEXT_LENGTH),
-        totalLength: value.length
+        totalLength: value.length,
+        hash: hashOf(value)
       };
     }
     return value;
@@ -101,6 +107,7 @@ function serializeCell(value: RawValue): CellValue {
     kind: 'blob',
     byteLength: value.byteLength,
     hexPreview: bytesToHex(value, MAX_BLOB_PREVIEW_BYTES),
+    hash: hashOf(value),
     mime: detectMimeFromBytes(value)
   };
 }
@@ -620,52 +627,28 @@ export class SqliteService {
         min_val: number | null;
         max_val: number | null;
         avg_val: number | null;
-        sum_val: number | null;
       }>(`
         SELECT
           MIN(${colIdent}) AS min_val,
           MAX(${colIdent}) AS max_val,
-          AVG(${colIdent}) AS avg_val,
-          TOTAL(${colIdent}) AS sum_val
+          AVG(${colIdent}) AS avg_val
         FROM ${tableIdent}
         WHERE typeof(${colIdent}) IN ('integer', 'real')
       `)[0];
 
       if (agg && agg.min_val !== null && agg.max_val !== null) {
         const onlyNumbers = `WHERE typeof(${colIdent}) IN ('integer', 'real')`;
-        const min = Number(agg.min_val);
-        const max = Number(agg.max_val);
-        const avg = Number(agg.avg_val ?? 0);
-        const sum = Number(agg.sum_val ?? 0);
-
-        // Sample/compute median using SQLite OFFSET on ordered numeric rows
-        const half = Math.floor(numCnt / 2);
-        let median = avg;
-        if (numCnt > 0) {
-          if (numCnt % 2 === 1) {
-            const m = this.querySingleValue<number>(
-              `SELECT ${colIdent} FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 1 OFFSET ?`,
-              [half]
-            );
-            median = Number(m ?? avg);
-          } else {
-            const pair = this.queryObjects<{ v: number }>(
-              `SELECT ${colIdent} AS v FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT 2 OFFSET ?`,
-              [Math.max(0, half - 1)]
-            );
-            if (pair.length === 2) {
-              median = (Number(pair[0].v) + Number(pair[1].v)) / 2;
-            }
-          }
-        }
+        const [min] = this.readNumbers(`SELECT MIN(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`);
+        const [max] = this.readNumbers(`SELECT MAX(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`);
+        const avg = Number(agg.avg_val ?? NaN);
 
         const histogram = this.computeHistogram(tableIdent, colIdent, min, max, numCnt);
         numeric = {
-          min: this.exactNumber(`SELECT MIN(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`),
-          max: this.exactNumber(`SELECT MAX(${colIdent}) FROM ${tableIdent} ${onlyNumbers}`),
-          avg: roundNum(avg),
-          median: roundNum(median),
-          sum: roundNum(sum),
+          min: toNumberCell(min),
+          max: toNumberCell(max),
+          avg,
+          median: this.exactMedian(tableIdent, colIdent, numCnt),
+          sum: this.exactSum(tableIdent, colIdent),
           histogram
         };
       }
@@ -689,7 +672,7 @@ export class SqliteService {
         text = {
           minLength: Number(lenAgg.min_len),
           maxLength: Number(lenAgg.max_len ?? 0),
-          avgLength: roundNum(Number(lenAgg.avg_len ?? 0))
+          avgLength: Number(lenAgg.avg_len ?? 0)
         };
       }
     }
@@ -731,62 +714,88 @@ export class SqliteService {
     };
   }
 
-  private exactNumber(sql: string): number | BigIntCell {
+  /** The values of the first column. bigint only when a number would round it. */
+  private readNumbers(sql: string, params: number[] = []): (number | bigint)[] {
     const stmt = this.requireDb().prepare(sql);
     try {
-      stmt.step();
-      const [value] = readRow(stmt);
-      return typeof value === 'bigint'
-        ? { kind: 'bigint', digits: value.toString() }
-        : roundNum(Number(value));
+      stmt.bind(params);
+      const values: (number | bigint)[] = [];
+      while (stmt.step()) {
+        const [value] = readRow(stmt);
+        values.push(typeof value === 'bigint' ? value : Number(value ?? NaN));
+      }
+      return values;
     } finally {
       stmt.free();
     }
   }
 
+  private exactNumber(sql: string): number | BigIntCell {
+    return toNumberCell(this.readNumbers(sql)[0]);
+  }
+
+  private exactSum(tableIdent: string, colIdent: string): number | BigIntCell {
+    const from = `FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real')`;
+    try {
+      return this.exactNumber(`SELECT SUM(${colIdent}) ${from}`);
+    } catch (err) {
+      // SUM fails for integers over 64 bits, TOTAL gives the nearest real number
+      if (!String(err).includes('integer overflow')) throw err;
+      return this.exactNumber(`SELECT TOTAL(${colIdent}) ${from}`);
+    }
+  }
+
+  private exactMedian(tableIdent: string, colIdent: string, count: number): number | BigIntCell {
+    const isEven = count % 2 === 0;
+    const [a, b = a] = this.readNumbers(
+      `SELECT ${colIdent} FROM ${tableIdent} WHERE typeof(${colIdent}) IN ('integer', 'real') ORDER BY ${colIdent} LIMIT ? OFFSET ?`,
+      [isEven ? 2 : 1, isEven ? count / 2 - 1 : (count - 1) / 2]
+    );
+    if (a === b) return toNumberCell(a);
+    if (isWhole(a) && isWhole(b)) {
+      const sum = BigInt(a) + BigInt(b);
+      if (sum % 2n === 0n) return toNumberCell(sum / 2n);
+      return Number(sum) / 2;
+    }
+    return Number(a) / 2 + Number(b) / 2;
+  }
+
   private computeHistogram(
     tableIdent: string,
     colIdent: string,
-    min: number,
-    max: number,
+    min: Numeric,
+    max: Numeric,
     count: number
   ): NumericHistogramBin[] {
-    if (count === 0) return [];
+    // Infinity has no place in a histogram
+    if (count === 0 || !Number.isFinite(distance(min, max))) return [];
     if (min === max) {
-      return [{ label: formatShortNum(min), min, max, count }];
+      return [{ label: formatShortNum(min), min: toNumberCell(min), max: toNumberCell(max), count }];
     }
-    const binCount = Math.min(12, Math.max(5, Math.ceil(Math.sqrt(count))));
-    const width = (max - min) / binCount;
+    const bins = planBins(min, max, count, MAX_HISTOGRAM_BINS);
 
     const bucketRows = this.queryObjects<{ bucket: number; cnt: number }>(
       `
-      SELECT
-        CASE
-          WHEN ${colIdent} >= ? THEN ?
-          ELSE CAST(((${colIdent} - ?) / ?) AS INTEGER)
-        END AS bucket,
-        COUNT(*) AS cnt
+      SELECT CAST((${colIdent} - ${sqlLiteral(min)}) / ? AS INTEGER) AS bucket, COUNT(*) AS cnt
       FROM ${tableIdent}
       WHERE typeof(${colIdent}) IN ('integer', 'real')
       GROUP BY bucket
-      ORDER BY bucket ASC
     `,
-      [max, binCount - 1, min, width]
+      [bins.width]
     );
 
-    const counts = new Array<number>(binCount).fill(0);
+    const counts = new Array<number>(bins.count).fill(0);
     for (const row of bucketRows) {
-      const idx = Math.max(0, Math.min(binCount - 1, Number(row.bucket)));
+      const idx = Math.max(0, Math.min(bins.count - 1, Number(row.bucket)));
       counts[idx] += Number(row.cnt ?? 0);
     }
 
     return counts.map((cnt, i) => {
-      const bMin = min + i * width;
-      const bMax = i === binCount - 1 ? max : min + (i + 1) * width;
+      const start = bins.startOf(i);
       return {
-        label: formatShortNum(bMin),
-        min: roundNum(bMin),
-        max: roundNum(bMax),
+        label: formatShortNum(start),
+        min: toNumberCell(start),
+        max: toNumberCell(i === bins.count - 1 ? max : bins.startOf(i + 1)),
         count: cnt
       };
     });
@@ -815,13 +824,19 @@ export class SqliteService {
     }
 
     const spec = EXPORT_FORMATS[format];
+    // Other tables point to the rowid of a full-text table. For a normal table without
+    // INTEGER PRIMARY KEY it is no data: VACUUM can change it, and .dump leaves it out too
+    const needsRowid = format === 'sql' && table?.isVirtual === true && isFullTextTable(table.sql ?? '');
+    const rowidName = needsRowid ? freeRowidName(table!.columns.map((c) => c.name)) : undefined;
+    if (rowidName) sql = sql.replace('SELECT *', `SELECT *, ${rowidName}`);
     const stmt = this.requireDb().prepare(sql);
     try {
       if (params.length > 0) stmt.bind(params);
       const source: ExportSource = {
         name: table?.name ?? 'query_result',
-        columns:
-          table?.columns ?? uniqueNames(stmt.getColumnNames()).map((name) => ({ name, isGenerated: false })),
+        columns: table
+          ? [...table.columns, ...(rowidName ? [{ name: rowidName, isGenerated: false }] : [])]
+          : uniqueNames(stmt.getColumnNames()).map((name) => ({ name, isGenerated: false })),
         createSql: table?.type === 'table' ? table.sql : null,
         indexSql: (table?.indexes ?? []).map((index) => index.sql).filter((text) => text !== null)
       };
@@ -835,14 +850,28 @@ export class SqliteService {
   }
 }
 
-function roundNum(val: number): number {
-  if (!Number.isFinite(val)) return 0;
-  return Math.round(val * 10000) / 10000;
+function isFullTextTable(createSql: string): boolean {
+  const withoutComments = createSql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ');
+  return /\bUSING\s+["'`[]?fts[345]\b/i.test(withoutComments);
 }
 
-function formatShortNum(val: number): string {
+/** A column with one of these names hides the real rowid. */
+function freeRowidName(columns: string[]): string | undefined {
+  const taken = new Set(columns.map((c) => c.toLowerCase()));
+  return ['rowid', '_rowid_', 'oid'].find((name) => !taken.has(name));
+}
+
+function toNumberCell(value: number | bigint): number | BigIntCell {
+  const simple = typeof value === 'bigint' ? simplify(value) : value;
+  return typeof simple === 'bigint' ? { kind: 'bigint', digits: simple.toString() } : simple;
+}
+
+const MAX_HISTOGRAM_BINS = 12;
+
+function formatShortNum(val: Numeric): string {
+  if (typeof val === 'bigint') return String(val);
   if (Math.abs(val) >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}M`;
   if (Math.abs(val) >= 1_000) return `${(val / 1_000).toFixed(1)}k`;
   if (Number.isInteger(val)) return String(val);
-  return val.toFixed(1);
+  return Math.abs(val) >= 100 ? val.toFixed(1) : String(Number(val.toPrecision(3)));
 }

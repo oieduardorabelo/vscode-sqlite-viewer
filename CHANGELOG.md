@@ -8,7 +8,9 @@
 - **Fixed:** charts showed negative values wrong, counted empty values as 0, and rounded small numbers to 0. Now they also say when they do not show all rows or groups.
 - **Fixed:** stats showed numbers such as `0.00001` as 0.
 - **Fixed:** the JOIN snippet was wrong for foreign keys with many columns, and snippets did not work for names with a quote.
-- **Fixed:** charts put different BLOBs or long texts in one group, because they start the same. These rows are now left out, and the chart says so.
+- **Fixed:** charts put different BLOBs or long texts in one group when they start the same.
+- **Fixed:** charts, and the median and sum in stats, rounded integers over 9,007,199,254,740,991. Infinity was shown as 0 in stats.
+- **Fixed:** a SQL export of a full-text table (FTS) now keeps the `rowid`, because other tables point to it.
 - **SQL editor:** press `Esc`, then `Tab`, to go to the next control.
 
 ## 0.5.0

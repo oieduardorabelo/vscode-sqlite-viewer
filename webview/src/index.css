@@ -1403,6 +1403,7 @@ textarea {
 }
 
 .kpi-value {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;

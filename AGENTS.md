@@ -35,6 +35,7 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 ## Things that break in silence
 
 - **Grid cells can be previews.** Text over 2,000 characters and BLOBs are cut in `CellValue`. Load the full value before you copy, compare, or filter (`webview/src/utils/copyRow.ts`).
+- **Never round data, only its display.** Integers over 2^53 are `bigint` or `BigIntCell`. Use `src/db/histogram.ts`, `cellToNumber` and `formatExact`, not `Number()` or `toFixed`.
 - **Rows and query can be out of sync.** New filters are set before new rows arrive. Use the query stored with the loaded rows.
 - **Row offsets need the same SQL.** SQLite can return `SELECT v` in another order than `SELECT *`. Build every read of a table view with `buildTableSelect`.
 - **The main file alone can be wrong or old.** Always read it with `readDatabaseFiles`, and compare with `node:sqlite` in tests.

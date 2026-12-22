@@ -12,11 +12,20 @@ export function formatBytes(bytes: number): string {
 /** After a reload, work that took longer than this does not run again by itself. */
 export const AUTO_RERUN_MAX_MS = 1000;
 
-export function formatNumber(n: number | null | undefined): string {
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+export function formatNumber(n: number | bigint | null | undefined): string {
+  if (typeof n === 'bigint') return n.toLocaleString();
+  if (n === null || n === undefined || Number.isNaN(n)) return '—';
   // 0.00001 is not 0
   const isSmall = n !== 0 && Math.abs(n) < 0.1;
   return n.toLocaleString(undefined, isSmall ? { maximumSignificantDigits: 4 } : { maximumFractionDigits: 4 });
+}
+
+/** All digits that matter, but without noise such as 0.30000000000000004. */
+export function formatExact(n: number | bigint): string {
+  if (typeof n === 'bigint' || Number.isInteger(n) || !Number.isFinite(n)) return formatNumber(n);
+  if (Math.abs(n) < 1) return n.toLocaleString(undefined, { maximumSignificantDigits: 15 });
+  const wholeDigits = Math.floor(Math.log10(Math.abs(n))) + 1;
+  return n.toLocaleString(undefined, { maximumFractionDigits: Math.max(1, 15 - wholeDigits) });
 }
 
 /** "1 row", "2 rows" */
@@ -65,7 +74,7 @@ export function cellToPlainString(cell: CellValue): string {
 }
 
 export function formatNumericCell(cell: NumericCell): string {
-  return isBigIntCell(cell) ? BigInt(cell.digits).toLocaleString() : formatNumber(cell);
+  return formatExact(isBigIntCell(cell) ? BigInt(cell.digits) : cell);
 }
 
 export function compareNumericCells(a: NumericCell, b: NumericCell): number {
@@ -80,12 +89,22 @@ export function isNumericCell(cell: CellValue): cell is NumericCell {
   return typeof cell === 'number' || isBigIntCell(cell);
 }
 
-/** Number for charts and sorting, or null for NULL, empty text, and text that is not a number. */
-export function cellToNumber(cell: CellValue): number | null {
+/**
+ * Number for charts, or null for NULL and text that is not a number.
+ * An integer that a JavaScript number would round comes as bigint.
+ */
+export function cellToNumber(cell: CellValue): number | bigint | null {
   if (cell === null || isBlobCell(cell) || isTruncatedTextCell(cell)) return null;
-  const text = cellToPlainString(cell).trim();
-  const num = text === '' ? NaN : Number(text);
-  return Number.isFinite(num) ? num : null;
+  if (isBigIntCell(cell)) return BigInt(cell.digits);
+  if (typeof cell === 'number') return Number.isNaN(cell) ? null : cell;
+  const text = cell.trim();
+  // Number() also takes texts such as 0x10, which SQLite does not
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(text)) return null;
+  const num = Number(text);
+  if (!/^[+-]?\d+$/.test(text) || Number.isSafeInteger(num)) return num;
+  // Like SQLite: over 64 bits it is a real number
+  const integer = BigInt(text);
+  return BigInt.asIntN(64, integer) === integer ? integer : num;
 }
 
 export function shortType(type: string): string {

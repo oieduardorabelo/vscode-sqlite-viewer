@@ -41,7 +41,7 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 - **SQL Autocomplete**: Tables, views, columns, functions, and keywords while you type. It knows aliases, subqueries, and `WITH`, and quotes names such as `"order items"` for you.
 - **SQL Query Editor**: Run read-only queries (`Cmd/Ctrl+Enter`), basic SQL formatting (`Cmd/Ctrl+Shift+F`), schema snippets, execution timing, persistent per-file history, sortable/filterable results.
 - **Query Plan**: Press **Explain** to see how SQLite runs a query. Full table scans and temporary indexes are marked.
-- **Export**: Tables, filtered views, and query results as CSV, JSON, SQL `INSERT`, or Markdown. The SQL file has the table, its rows, and its indexes (no triggers, and no hidden `rowid` values), so you can import it with `sqlite3 new.db < file.sql`.
+- **Export**: Tables, filtered views, and query results as CSV, JSON, SQL `INSERT`, or Markdown. The SQL file has the table, its rows, and its indexes (no triggers), so you can import it with `sqlite3 new.db < file.sql`.
 - **Interactive ER Diagram**: Auto-laid-out SVG schema graph with FK edges, draggable table cards (your layout is saved per file), pan/zoom/fit, hover highlighting, compact/full toggle, views toggle, double-click jump-to-table, and SVG export.
 - **Summary Stats & Charts**: Per-column cardinality, null %, min/max/avg/median/sum, numeric histograms, categorical top-value bars, and a **Quick Chart Builder** (Bar / Line / Histogram) for tables or your latest SQL query result.
 

@@ -1,4 +1,5 @@
 import { isBlobCell, isTruncatedTextCell, type CellValue } from '@shared/db/types';
+import { distance, isWhole, planBins, simplify, type Numeric } from '@shared/db/histogram';
 import { cellToNumber, cellToPlainString } from './format';
 
 export type ChartType = 'bar' | 'line' | 'histogram';
@@ -6,52 +7,78 @@ export type Aggregate = 'count' | 'sum' | 'avg' | 'min' | 'max';
 
 export interface ChartPoint {
   label: string;
-  value: number;
+  value: Numeric;
 }
 
 export interface ChartSeries {
   points: ChartPoint[];
   /** Before the limit of points for one chart. */
   totalPoints: number;
-  /** The grid has only the start of BLOBs and long texts, so two of them can not be compared. */
-  skippedRows: number;
 }
 
 const MAX_POINTS: Record<ChartType, number> = { bar: 20, line: 50, histogram: 16 };
 
-const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-const lowest = (values: number[]) => values.reduce((a, b) => Math.min(a, b));
-const highest = (values: number[]) => values.reduce((a, b) => Math.max(a, b));
+const lowest = <T extends Numeric>(values: T[]) => values.reduce((a, b) => (b < a ? b : a));
+const highest = <T extends Numeric>(values: T[]) => values.reduce((a, b) => (b > a ? b : a));
+
+function sum(values: Numeric[]): Numeric {
+  const whole = simplify(values.filter(isWhole).reduce<bigint>((a, b) => a + BigInt(b), 0n));
+  const rest = values.filter((v) => !isWhole(v));
+  return rest.length === 0 ? whole : rest.reduce<number>((a, b) => a + Number(b), Number(whole));
+}
+
+function average(values: Numeric[]): number {
+  const total = sum(values);
+  if (typeof total === 'number') return total / values.length;
+  // Divide before rounding
+  const count = BigInt(values.length);
+  return Number(total / count) + Number(total % count) / values.length;
+}
 
 /** Only numbers count, also in text such as '20', like in SQLite. A group without numbers has no value. */
-const AGGREGATES: Record<Exclude<Aggregate, 'count'>, (values: number[]) => number> = {
+const AGGREGATES: Record<Exclude<Aggregate, 'count'>, (values: Numeric[]) => Numeric> = {
   sum,
-  avg: (values) => sum(values) / values.length,
+  avg: average,
   min: lowest,
   max: highest
 };
 
-function histogram(values: number[]): ChartPoint[] {
+function histogram(all: Numeric[]): ChartPoint[] {
+  const values = all.filter((v) => typeof v === 'bigint' || Number.isFinite(v));
   if (values.length === 0) return [];
   const min = lowest(values);
   const max = highest(values);
   if (min === max) return [{ label: String(min), value: values.length }];
-  const bins = Math.min(MAX_POINTS.histogram, Math.max(5, Math.ceil(Math.sqrt(values.length))));
-  const width = (max - min) / bins;
-  const counts = new Array<number>(bins).fill(0);
-  for (const v of values) counts[Math.min(bins - 1, Math.floor((v - min) / width))]++;
+
+  const bins = planBins(min, max, values.length, MAX_POINTS.histogram);
+  const counts = new Array<number>(bins.count).fill(0);
+  for (const v of values) counts[Math.min(bins.count - 1, Math.floor(distance(min, v) / bins.width))]++;
   // Enough digits to tell two bins apart
-  const digits = Math.min(20, Math.max(0, 1 - Math.floor(Math.log10(width))));
-  return counts.map((value, i) => ({ label: (min + i * width).toFixed(digits), value }));
+  const digits = Math.min(20, Math.max(0, 1 - Math.floor(Math.log10(bins.width))));
+  return counts.map((value, i) => {
+    const start = bins.startOf(i);
+    return { label: typeof start === 'bigint' ? String(start) : start.toFixed(digits), value };
+  });
+}
+
+/** BLOBs and long texts can look the same, so their label has a part of the hash. */
+function labelOf(cell: CellValue): string {
+  if (cell === null) return '(NULL)';
+  const text = cellToPlainString(cell);
+  if (isBlobCell(cell)) return `#${cell.hash.slice(0, 6)} ${text}`;
+  if (isTruncatedTextCell(cell)) return `${text.slice(0, 60)}… #${cell.hash.slice(0, 6)}`;
+  return text;
 }
 
 interface Group {
   label: string;
   /** For line charts, so -10 comes before -2. */
-  order: number | null;
+  order: Numeric | null;
   rows: number;
-  numbers: number[];
+  numbers: Numeric[];
 }
+
+const compare = (a: Numeric, b: Numeric) => (a < b ? -1 : a > b ? 1 : 0);
 
 export function buildChartSeries(
   rows: CellValue[][],
@@ -60,20 +87,15 @@ export function buildChartSeries(
   const { type, aggregate, x, y } = options;
   if (type === 'histogram') {
     const points = histogram(rows.map((r) => cellToNumber(r[x])).filter((n) => n !== null));
-    return { points, totalPoints: points.length, skippedRows: 0 };
+    return { points, totalPoints: points.length };
   }
 
-  let skippedRows = 0;
   const groups = new Map<string, Group>();
   for (const row of rows) {
-    if (isBlobCell(row[x]) || isTruncatedTextCell(row[x])) {
-      skippedRows++;
-      continue;
-    }
+    const cell = row[x];
     // Different values can have the same label, such as NULL and '(NULL)'
-    const key = JSON.stringify(row[x]);
-    const label = row[x] === null ? '(NULL)' : cellToPlainString(row[x]);
-    const group = groups.get(key) ?? { label, order: cellToNumber(row[x]), rows: 0, numbers: [] };
+    const key = typeof cell === 'number' ? String(cell) : JSON.stringify(cell);
+    const group = groups.get(key) ?? { label: labelOf(cell), order: cellToNumber(cell), rows: 0, numbers: [] };
     group.rows++;
     const number = cellToNumber(row[y] ?? null);
     if (number !== null) group.numbers.push(number);
@@ -82,26 +104,29 @@ export function buildChartSeries(
   const points: (ChartPoint & Pick<Group, 'order'>)[] = [];
   for (const { label, order, rows: count, numbers } of groups.values()) {
     if (aggregate === 'count') points.push({ label, order, value: count });
-    else if (numbers.length > 0) points.push({ label, order, value: AGGREGATES[aggregate](numbers) });
+    else if (numbers.length > 0) {
+      const value = AGGREGATES[aggregate](numbers);
+      // Infinity minus Infinity is no number
+      if (!Number.isNaN(value)) points.push({ label, order, value });
+    }
   }
   points.sort(
     type === 'bar'
-      ? (a, b) => b.value - a.value
+      ? (a, b) => compare(b.value, a.value)
       : (a, b) =>
           a.order !== null && b.order !== null
-            ? a.order - b.order
+            ? compare(a.order, b.order)
             : a.label.localeCompare(b.label, undefined, { numeric: true })
   );
   return {
     points: points.slice(0, MAX_POINTS[type]).map(({ label, value }) => ({ label, value })),
-    totalPoints: points.length,
-    skippedRows
+    totalPoints: points.length
   };
 }
 
-/** The axis always has 0, so the size of a bar is honest. */
+/** The axis always has 0, so the size of a bar is honest. Only for drawing, so rounding is fine. */
 export function chartRange(points: ChartPoint[]): { min: number; max: number } {
-  const values = [0, ...points.map((p) => p.value)];
+  const values = [0, ...points.map((p) => Number(p.value)).filter(Number.isFinite)];
   const min = lowest(values);
   const max = highest(values);
   return min === max ? { min: 0, max: 1 } : { min, max };

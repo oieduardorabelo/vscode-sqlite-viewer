@@ -2,6 +2,8 @@ export interface BlobCell {
   kind: 'blob';
   byteLength: number;
   hexPreview: string;
+  /** Of the full value, so equal previews can be told apart. */
+  hash: string;
   mime?: string;
 }
 
@@ -9,6 +11,8 @@ export interface TextCellTruncated {
   kind: 'text_truncated';
   preview: string;
   totalLength: number;
+  /** Of the full value, so equal previews can be told apart. */
+  hash: string;
 }
 
 /** Integer over 2^53, which a JavaScript number would round. */
@@ -170,8 +174,8 @@ export interface QueryResponse {
 
 export interface NumericHistogramBin {
   label: string;
-  min: number;
-  max: number;
+  min: number | BigIntCell;
+  max: number | BigIntCell;
   count: number;
 }
 
@@ -194,8 +198,8 @@ export interface ColumnStats {
     min: number | BigIntCell;
     max: number | BigIntCell;
     avg: number;
-    median: number;
-    sum: number;
+    median: number | BigIntCell;
+    sum: number | BigIntCell;
     histogram: NumericHistogramBin[];
   };
   text?: {

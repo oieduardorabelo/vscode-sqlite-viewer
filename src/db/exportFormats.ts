@@ -39,7 +39,7 @@ function jsonValue(value: RawValue): unknown {
 }
 
 /** Gives the same value and type back in SQLite. */
-function sqlLiteral(value: RawValue): string {
+export function sqlLiteral(value: RawValue): string {
   if (value === null) return 'NULL';
   if (value instanceof Uint8Array) return blobLiteral(value);
   if (typeof value === 'bigint') {
