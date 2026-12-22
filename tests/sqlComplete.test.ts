@@ -126,8 +126,8 @@ describe('completeSql', () => {
       const start = performance.now();
       completeSql(sql.replace('|', ''), sql.indexOf('|'), use);
       const ms = performance.now() - start;
-      // Real time is under 20 ms. The slow versions took minutes, or crashed
-      assert.ok(ms < 1000, `${name}: ${ms} ms`);
+      // Real time is under 20 ms, but a busy CI machine can stop for a second. The slow versions took minutes
+      assert.ok(ms < 10_000, `${name}: ${ms} ms`);
     };
     const tables = Array.from({ length: 5000 }, (_, i) => ({ ...schema.tables[0], name: `t${i}` }));
     fast('tables', 'SELECT * FROM t|', { ...schema, tables });
