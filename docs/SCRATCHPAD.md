@@ -29,3 +29,16 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
 
 ## Progress Log
 - Initialized `docs/IDEAS.md`, `docs/PLAN.md`, `docs/SCRATCHPAD.md`, `.gitignore`, and `README.md`.
+- Built `package.json`, `tsconfig.json`, `esbuild.mjs`, `.vscode/launch.json`, `.vscode/tasks.json`, and Vite+React webview config (`1531a1f`).
+- Implemented `src/db/types.ts`, `src/db/sqlUtils.ts`, `src/db/sqliteService.ts`, `src/protocol/messages.ts`, `src/editor/sqliteEditorProvider.ts`, and `src/extension.ts` (`d6c9133`).
+- Built React webview UI: theme CSS, typed host RPC bridge, `Sidebar`, `DataGrid` (paging/sort/filter/DDL/resize), `CellInspector` (JSON/text/hex/image BLOB), `QueryEditor` (run/format/snippets/history/export), `ErDiagram` (auto-layout/drag/pan/zoom/SVG export), and `StatsPanel` (column profile, histograms, quick chart builder) (`e437c4d`).
+- Added `scripts/createSampleDb.mjs` -> `samples/demo.sqlite` (102 KB; 9 tables incl. `WITHOUT ROWID` & self-FK, 1 view, 5 indexes, 1 trigger, JSON, long truncated text, PNG/SVG/binary BLOBs).
+- Added `scripts/runTests.mjs`, `tests/sqlUtils.test.ts`, and `tests/sqliteService.test.ts`: **15/15 passing (92 ms)**, zero TypeScript errors across extension host & webview, clean `esbuild` + `vite` production builds.
+
+## Smoke Check Checklist
+- [x] `dist/extension.js` bundled cleanly with `vscode` external
+- [x] `dist/sql-wasm.wasm` copied into `dist/`
+- [x] `dist/webview/assets/index.js` & `dist/webview/assets/index.css` built with deterministic names for nonce-based CSP
+- [x] `samples/demo.sqlite` generated and ready for **F5** launch
+- [x] All 15 unit & integration tests pass
+- [x] Repo docs (`IDEAS.md`, `PLAN.md`, `SCRATCHPAD.md`) updated and committed incrementally
