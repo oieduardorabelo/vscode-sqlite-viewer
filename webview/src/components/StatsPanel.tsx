@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CellValue,
   ColumnStats,
@@ -7,7 +7,7 @@ import type {
   SchemaSnapshot,
   TableStatsResponse
 } from '@shared/db/types';
-import { cellToNumber, cellToPlainString, formatNumber, formatNumericCell } from '../utils/format';
+import { AUTO_RERUN_MAX_MS, cellToNumber, cellToPlainString, formatNumber, formatNumericCell } from '../utils/format';
 import { host } from '../vscode';
 import { IconRefresh } from './Icons';
 
@@ -31,10 +31,15 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
   const [targetTable, setTargetTable] = useState(
     selectedObject ?? schema.tables[0]?.name ?? ''
   );
-  const [stats, setStats] = useState<TableStatsResponse | null>(null);
+  const [loaded, setLoaded] = useState<{ stats: TableStatsResponse; reloadToken: number } | null>(
+    null
+  );
+  const stats = loaded?.stats.table === targetTable ? loaded.stats : null;
+  const isOld = stats !== null && loaded?.reloadToken !== reloadToken;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const refreshedRef = useRef(0);
 
   // Sync with sidebar selection when user switches tables
   useEffect(() => {
@@ -43,14 +48,16 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
 
   useEffect(() => {
     if (!targetTable || mode !== 'profile') return;
+    // Slow stats stay as they are, with a note, until the user asks for new ones
+    if (isOld && stats.executionMs > AUTO_RERUN_MAX_MS && refreshTick === refreshedRef.current) return;
+    refreshedRef.current = refreshTick;
     let cancelled = false;
     setLoading(true);
     setError(null);
-    setStats(null);
     host
       .getTableStats(targetTable)
       .then((res) => {
-        if (!cancelled) setStats(res);
+        if (!cancelled) setLoaded({ stats: res, reloadToken });
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -100,6 +107,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
                   </option>
                 ))}
               </select>
+              {isOld && !loading && <span className="pill pill-pk">File changed, stats are old</span>}
               {stats && (
                 <span className="meta-text">
                   {formatNumber(stats.totalRows)} rows · {stats.columns.length} cols ·{' '}
@@ -127,7 +135,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
         {mode === 'profile' ? (
           <>
             {error && <div className="banner banner-error">{error}</div>}
-            {loading && (
+            {loading && !stats && (
               <div className="empty-state">
                 <div className="spinner" />
                 <p>Profiling {targetTable}…</p>
@@ -146,6 +154,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
             schema={schema}
             defaultTable={targetTable}
             lastQueryResult={lastQueryResult}
+            reloadToken={reloadToken}
           />
         )}
       </div>
@@ -306,7 +315,8 @@ const QuickChartBuilder: React.FC<{
   schema: SchemaSnapshot;
   defaultTable: string;
   lastQueryResult: QueryResponse | null;
-}> = ({ schema, defaultTable, lastQueryResult }) => {
+  reloadToken: number;
+}> = ({ schema, defaultTable, lastQueryResult, reloadToken }) => {
   const [source, setSource] = useState<string>(
     lastQueryResult && lastQueryResult.rows.length > 0 ? '__query__' : defaultTable
   );
@@ -336,7 +346,7 @@ const QuickChartBuilder: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [source, lastQueryResult]);
+  }, [source, lastQueryResult, reloadToken]);
 
   useEffect(() => {
     if (!dataset || dataset.columns.length === 0) return;

@@ -99,6 +99,11 @@
           "maximum": 50000,
           "description": "Maximum number of rows returned to the webview for custom SQL queries."
         },
+        "sqliteViewer.autoReload": {
+          "type": "boolean",
+          "default": true,
+          "description": "Load the database again when another program changes it. It waits while a query runs or the Cell Inspector is open."
+        },
         "sqliteViewer.maxFileSizeMb": {
           "type": "number",
           "default": 500,

@@ -3,7 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CANCELLED, DbClient, type DbSource } from '../db/dbClient';
+import { CANCELLED, DbClient, RELOADED, type DbSource } from '../db/dbClient';
+import { DATABASE_FILE_SUFFIXES, readDatabaseFiles } from '../db/sidecarFiles';
 import { EXPORT_FORMATS } from '../db/exportFormats';
 import { safeFileName } from '../db/sqlUtils';
 import type {
@@ -22,13 +23,16 @@ import type {
 } from '../protocol/messages';
 
 const MAX_HISTORY_ITEMS = 50;
+const CHECK_INTERVAL_MS = 1500;
 
 /** Files over this size do not fit in WASM memory. */
 const MAX_FILE_BYTES = 2 * 1024 ** 3 - 1;
 
 class SqliteDocument implements vscode.CustomDocument {
-  /** Size and time of the file when it was read. */
+  /** Version of the files when they were read. */
   loadedVersion = '';
+  /** The user said yes to this large file, so a reload does not ask again. */
+  isLargeFileAccepted = false;
 
   constructor(
     readonly uri: vscode.Uri,
@@ -49,7 +53,8 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     const cfg = vscode.workspace.getConfiguration('sqliteViewer');
     return {
       defaultPageSize: cfg.get<number>('defaultPageSize', 100),
-      maxQueryRows: cfg.get<number>('maxQueryRows', 5000)
+      maxQueryRows: cfg.get<number>('maxQueryRows', 5000),
+      autoReload: cfg.get<boolean>('autoReload', true)
     };
   }
 
@@ -66,7 +71,8 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     await this.context.workspaceState.update(this.historyKey(uri), trimmed);
   }
 
-  private async confirmFileSize(uri: vscode.Uri): Promise<void> {
+  private async confirmFileSize(document: SqliteDocument): Promise<void> {
+    const { uri } = document;
     const { size } = await vscode.workspace.fs.stat(uri);
     const name = path.basename(uri.path);
     const sizeMb = size / (1024 * 1024);
@@ -77,7 +83,7 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     const maxFileSizeMb = vscode.workspace
       .getConfiguration('sqliteViewer')
       .get<number>('maxFileSizeMb', 500);
-    if (sizeMb <= maxFileSizeMb) return;
+    if (sizeMb <= maxFileSizeMb || document.isLargeFileAccepted) return;
     const choice = await vscode.window.showWarningMessage(
       `${name} is ${sizeMb.toFixed(0)} MB. The whole file is loaded into memory, so this can be slow.`,
       'Load Anyway',
@@ -88,29 +94,44 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
         `Cancelled loading ${name} (${sizeMb.toFixed(0)} MB). Change sqliteViewer.maxFileSizeMb to raise the limit of this warning.`
       );
     }
+    document.isLargeFileAccepted = true;
   }
 
-  private async fileVersion(uri: vscode.Uri): Promise<string> {
-    const { size, mtime } = await vscode.workspace.fs.stat(uri);
-    return `${size}:${mtime}`;
+  /** Changes when any of the files changes. Empty when there is no database file. */
+  private async fileVersion(
+    uri: vscode.Uri,
+    suffixes: readonly string[] = DATABASE_FILE_SUFFIXES
+  ): Promise<string> {
+    const stats = await Promise.all(
+      suffixes.map((suffix) =>
+        vscode.workspace.fs
+          .stat(uri.with({ path: uri.path + suffix }))
+          .then(({ size, mtime }) => (size > 0 ? `${size}:${mtime}` : '-'), () => '-')
+      )
+    );
+    return stats[0] === '-' ? '' : stats.join(' ');
   }
 
   private async readDatabase(document: SqliteDocument): Promise<DbSource> {
     const { uri } = document;
     document.loadedVersion = await this.fileVersion(uri);
-    const walSizeBytes = await vscode.workspace.fs
-      .stat(uri.with({ path: `${uri.path}-wal` }))
-      .then((stat) => stat.size, () => 0);
-    const bytes = await vscode.workspace.fs.readFile(uri);
-    return {
-      bytes,
-      context: {
-        fileName: path.basename(uri.path),
-        fileSizeBytes: bytes.byteLength,
-        hasWalFile: walSizeBytes > 0,
-        walSizeBytes
-      }
-    };
+    const files = await readDatabaseFiles({
+      read: async (suffix) => {
+        try {
+          return await vscode.workspace.fs.readFile(uri.with({ path: uri.path + suffix }));
+        } catch (err) {
+          const isMissing = err instanceof vscode.FileSystemError && err.code === 'FileNotFound';
+          if (suffix !== '' && isMissing) return null;
+          throw err;
+        }
+      },
+      version: () => this.fileVersion(uri, ['']),
+      exists: async (absolutePath) =>
+        vscode.workspace.fs
+          .stat(uri.with({ path: vscode.Uri.file(absolutePath).path }))
+          .then(() => true, () => false)
+    });
+    return { files, fileName: path.basename(uri.path) };
   }
 
   async openCustomDocument(uri: vscode.Uri): Promise<SqliteDocument> {
@@ -137,13 +158,19 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     };
 
     let loadRun = 0;
-    const loadAndInit = async (): Promise<void> => {
+    let loadMs = 0;
+    let isLoading = false;
+    let notifiedVersion = '';
+    const loadAndInit = async (reason?: string): Promise<void> => {
       const run = ++loadRun;
+      isLoading = true;
       try {
-        await this.confirmFileSize(document.uri);
-        await document.db.open(() => this.readDatabase(document));
+        await this.confirmFileSize(document);
+        const start = performance.now();
+        await document.db.open(() => this.readDatabase(document), reason);
         const schema = await document.db.call('getSchema');
         if (run !== loadRun) return;
+        loadMs = performance.now() - start;
         post({
           type: 'init',
           schema,
@@ -154,6 +181,12 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
         if (run !== loadRun) return;
         const message = err instanceof Error ? err.message : String(err);
         post({ type: 'loadError', message });
+      } finally {
+        if (run === loadRun) {
+          isLoading = false;
+          // The files can change again during the load
+          notifiedVersion = '';
+        }
       }
     };
 
@@ -161,35 +194,42 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     /** Opens the file again, so when it changed, the webview must get the new schema and rows too. */
     const cancel = async (): Promise<void> => {
       statsRun++;
-      const version = await this.fileVersion(document.uri).catch(() => '');
-      if (version !== document.loadedVersion) return loadAndInit();
+      const version = await this.fileVersion(document.uri);
+      if (version !== document.loadedVersion) return loadAndInit(CANCELLED);
       await document.db.cancel().catch(() => {});
     };
 
-    // Watch for on-disk changes (notify user to reload)
-    const dir = vscode.Uri.joinPath(document.uri, '..');
-    const baseName = path.basename(document.uri.fsPath || document.uri.path);
-    const watcher = vscode.workspace.createFileSystemWatcher(
-      new vscode.RelativePattern(dir, baseName)
-    );
-    let changeTimer: NodeJS.Timeout | undefined;
-    const notifyChanged = () => {
-      if (changeTimer) clearTimeout(changeTimer);
-      changeTimer = setTimeout(() => {
-        post({ type: 'fileChanged' });
-      }, 300);
+    // Polling, because file events do not come for remote files, and come late for files that
+    // another program keeps open on Windows
+    let checkTimer: NodeJS.Timeout | undefined;
+    const checkForChanges = async (): Promise<void> => {
+      if (webviewPanel.visible && document.loadedVersion !== '' && !isLoading) {
+        const version = await this.fileVersion(document.uri);
+        if (closed) return;
+        if (!isLoading && version !== '' && version !== document.loadedVersion && version !== notifiedVersion) {
+          notifiedVersion = version;
+          post({ type: 'fileChanged' });
+        }
+      }
+      // A large file must not load again all the time
+      checkTimer = setTimeout(checkForChanges, Math.max(CHECK_INTERVAL_MS, loadMs * 10));
     };
-    const watchSubs = [
-      watcher.onDidChange(notifyChanged),
-      watcher.onDidCreate(notifyChanged)
-    ];
+    checkTimer = setTimeout(checkForChanges, CHECK_INTERVAL_MS);
 
     const respond = async (
       requestId: string,
-      run: () => ResponsePayload | Promise<ResponsePayload>
+      run: () => ResponsePayload | Promise<ResponsePayload>,
+      canRunAgain = true
     ): Promise<void> => {
       try {
-        post({ type: 'response', requestId, ok: true, data: await run() });
+        const data = await Promise.resolve()
+          .then(run)
+          .catch((err: Error) => {
+            // The request came just before a reload, so ask the new worker
+            if (canRunAgain && err.message === RELOADED) return run();
+            throw err;
+          });
+        post({ type: 'response', requestId, ok: true, data });
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         post({ type: 'response', requestId, ok: false, error });
@@ -251,7 +291,8 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
             return respond(msg.requestId, () => getTableStats(msg.table));
 
           case 'getCellDetail':
-            return respond(msg.requestId, () => db.call('getCellDetail', msg.payload));
+            // The same row number can be another row in the new file
+            return respond(msg.requestId, () => db.call('getCellDetail', msg.payload), false);
 
           case 'export':
             return respond(msg.requestId, () => this.exportData(document, msg.request, msg.format, cancel));
@@ -268,9 +309,7 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
 
     webviewPanel.onDidDispose(() => {
       closed = true;
-      if (changeTimer) clearTimeout(changeTimer);
-      watcher.dispose();
-      for (const s of watchSubs) s.dispose();
+      clearTimeout(checkTimer);
       messageSub.dispose();
     });
   }

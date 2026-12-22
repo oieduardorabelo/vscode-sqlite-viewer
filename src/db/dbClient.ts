@@ -1,10 +1,10 @@
 import { Worker } from 'node:worker_threads';
 import type { DbApi, DbRequest, DbResponse } from './dbWorker';
-import type { OpenFileContext } from './sqliteService';
+import type { DatabaseFiles } from './sidecarFiles';
 
 export interface DbSource {
-  bytes: Uint8Array;
-  context: OpenFileContext;
+  files: DatabaseFiles;
+  fileName: string;
 }
 
 interface Pending {
@@ -13,6 +13,7 @@ interface Pending {
 }
 
 export const CANCELLED = 'Cancelled';
+export const RELOADED = 'The database was reloaded.';
 
 /** Owns one worker with one open database. Stopping the worker is the only way to stop a query. */
 export class DbClient {
@@ -28,10 +29,10 @@ export class DbClient {
   }
 
   /** Opens the database, and keeps "load" to open it again after a cancel. */
-  open(load: () => Promise<DbSource>): Promise<void> {
+  open(load: () => Promise<DbSource>, reason = RELOADED): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('The database was closed.'));
     this.load = load;
-    return this.restart('The database was reloaded.');
+    return this.restart(reason);
   }
 
   cancel(): Promise<void> {
@@ -58,12 +59,14 @@ export class DbClient {
     this.stop(reason);
     const load = this.load!;
     const start = async () => {
-      const { bytes, context } = await load();
+      const { files, fileName } = await load();
       if (this.load !== load || this.ready !== current) throw new Error(reason);
       this.start();
       // Move the bytes when nothing else shares them: a copy doubles the memory of large files
-      const owned = bytes.byteLength === bytes.buffer.byteLength;
-      await this.send('open', [bytes, context], owned ? [bytes.buffer as ArrayBuffer] : []);
+      const owned = [files.main, files.wal, files.journal]
+        .filter((file) => file !== null && file.byteLength === file.buffer.byteLength)
+        .map((file) => file!.buffer as ArrayBuffer);
+      await this.send('open', [files, fileName], owned);
     };
     // Set "ready" first, so calls made now wait for the new worker
     const current: Promise<void> = Promise.resolve().then(start);

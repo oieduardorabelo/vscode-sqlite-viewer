@@ -10,6 +10,7 @@ import {
   uniqueNames,
   validateReadOnlySql
 } from './sqlUtils';
+import { mergeDatabaseFiles, type DatabaseFiles } from './sidecarFiles';
 import { EXPORT_FORMATS } from './exportFormats';
 import { resolveForeignKeyTargets } from './foreignKeys';
 import type {
@@ -42,12 +43,6 @@ export const MAX_BLOB_PREVIEW_BYTES = 32; // Fits UUID and SHA-256 keys
 export const MAX_BLOB_INSPECT_BYTES = 1024 * 1024; // 1 MB
 export const MAX_TEXT_INSPECT_BYTES = 512 * 1024; // 512k chars
 
-export interface OpenFileContext {
-  fileName: string;
-  fileSizeBytes: number;
-  hasWalFile?: boolean;
-  walSizeBytes?: number;
-}
 
 let cachedSqlModule: SqlJsStatic | null = null;
 
@@ -97,18 +92,14 @@ function nowMs(): number {
 
 export class SqliteService {
   private db: Database | null = null;
-  private fileContext: OpenFileContext = {
-    fileName: 'database.sqlite',
-    fileSizeBytes: 0,
-    hasWalFile: false,
-    walSizeBytes: 0
-  };
+  private file = { fileName: '', fileSizeBytes: 0, walPages: 0, isWalMode: false };
   private schemaCache: SchemaSnapshot | null = null;
 
-  async open(bytes: Uint8Array, context: OpenFileContext, wasmBinary?: Uint8Array): Promise<void> {
+  async open(files: DatabaseFiles, fileName: string, wasmBinary?: Uint8Array): Promise<void> {
     const SQL = await getSqlModule(wasmBinary);
     this.dispose();
-    this.fileContext = context;
+    const { bytes, walPages, isWalMode } = mergeDatabaseFiles(files);
+    this.file = { fileName, fileSizeBytes: files.main.length, walPages, isWalMode };
     this.db = new SQL.Database(bytes);
     this.schemaCache = null;
   }
@@ -325,14 +316,16 @@ export class SqliteService {
     const pageSize = Number(this.querySingleValue<number>('PRAGMA page_size') ?? 0);
     const pageCount = Number(this.querySingleValue<number>('PRAGMA page_count') ?? 0);
     const encoding = String(this.querySingleValue<string>('PRAGMA encoding') ?? 'UTF-8');
-    const journalMode = String(this.querySingleValue<string>('PRAGMA journal_mode') ?? 'delete');
+    const journalMode = this.file.isWalMode
+      ? 'wal'
+      : String(this.querySingleValue<string>('PRAGMA journal_mode') ?? 'delete');
     const foreignKeysEnabled = Number(this.querySingleValue<number>('PRAGMA foreign_keys') ?? 0) === 1;
     const userVersion = Number(this.querySingleValue<number>('PRAGMA user_version') ?? 0);
     const applicationId = Number(this.querySingleValue<number>('PRAGMA application_id') ?? 0);
 
     const metadata: DbMetadata = {
-      fileName: this.fileContext.fileName,
-      fileSizeBytes: this.fileContext.fileSizeBytes,
+      fileName: this.file.fileName,
+      fileSizeBytes: this.file.fileSizeBytes,
       sqliteVersion,
       pageSize,
       pageCount,
@@ -341,8 +334,7 @@ export class SqliteService {
       foreignKeysEnabled,
       userVersion,
       applicationId,
-      hasWalFile: Boolean(this.fileContext.hasWalFile),
-      walSizeBytes: this.fileContext.walSizeBytes ?? 0,
+      walPages: this.file.walPages,
       tableCount: tables.length,
       viewCount: views.length,
       indexCount: allIndexes.length,

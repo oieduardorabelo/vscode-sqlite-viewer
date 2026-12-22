@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type {
   QueryHistoryEntry,
@@ -33,7 +33,7 @@ export const App: React.FC = () => {
   const [schema, setSchema] = useState<SchemaSnapshot | null>(null);
   const [config, setConfig] = useState<ViewerConfig>({
     defaultPageSize: 100,
-    maxQueryRows: 5000
+    maxQueryRows: 5000, autoReload: true
   });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fileChanged, setFileChanged] = useState(false);
@@ -156,6 +156,16 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [inspectorOpen, closeInspector]);
 
+  // A reload stops running work, and moves the row that the inspector shows
+  const isWorking = useSyncExternalStore(host.subscribeBusy, host.hasPending);
+  const canAutoReload = config.autoReload && !inspectorOpen && !isWorking;
+  useEffect(() => {
+    if (fileChanged && canAutoReload) {
+      setFileChanged(false);
+      host.reload();
+    }
+  }, [fileChanged, canAutoReload]);
+
   const handleHistoryChange = (next: QueryHistoryEntry[]) => {
     setHistory(next);
     host.saveQueryHistory(next);
@@ -210,6 +220,14 @@ export const App: React.FC = () => {
           </div>
           <span className="pill pill-readonly">Read-Only</span>
           <span className="pill pill-muted">{formatBytes(meta.fileSizeBytes)}</span>
+          {meta.walPages > 0 && (
+            <span
+              className="pill pill-muted"
+              title={`Includes ${meta.walPages} pages with recent changes from the -wal file`}
+            >
+              + WAL
+            </span>
+          )}
         </div>
 
         <nav className="nav-tabs" aria-label="Workspace view">
@@ -270,21 +288,14 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {meta.hasWalFile && (
-        <div className="banner banner-warning">
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <IconAlert />
-            A companion WAL file ({formatBytes(meta.walSizeBytes)}) was detected. The WASM viewer
-            reads the main database file snapshot, so uncheckpointed writes may not appear yet.
-          </span>
-        </div>
-      )}
-
-      {fileChanged && (
+      {fileChanged && (!config.autoReload || inspectorOpen) && (
         <div className="banner banner-info">
-          <span>This database file changed on disk.</span>
+          <span>
+            This database file changed on disk.
+            {config.autoReload && ' It reloads when you close the Cell Inspector.'}
+          </span>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => host.reload()}>
-            <IconRefresh size={12} /> Reload snapshot
+            <IconRefresh size={12} /> Reload
           </button>
         </div>
       )}
@@ -341,6 +352,7 @@ export const App: React.FC = () => {
 
             {activeView === 'sql' && (
               <QueryEditor
+                reloadToken={reloadToken}
                 schema={schema}
                 selectedObject={selectedObject}
                 sql={sqlDoc.text}

@@ -71,6 +71,8 @@ class HostBridge {
     return () => this.busyListeners.delete(listener);
   };
 
+  hasPending = (): boolean => this.pending.size > 0;
+
   /** Exports have their own progress message with a Cancel button. */
   isBusy = (): boolean =>
     [...this.pending.values()].some(({ type }) => type !== 'export' && type !== 'exportSvg');

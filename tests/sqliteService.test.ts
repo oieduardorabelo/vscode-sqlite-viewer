@@ -18,12 +18,7 @@ async function openSql(sql: string): Promise<SqliteService> {
   const bytes = db.export();
   db.close();
   const service = new SqliteService();
-  await service.open(bytes, {
-    fileName: 'test.sqlite',
-    fileSizeBytes: bytes.byteLength,
-    hasWalFile: false,
-    walSizeBytes: 0
-  });
+  await service.open({ main: bytes, wal: null, journal: null }, 'test.sqlite');
   return service;
 }
 
@@ -83,12 +78,7 @@ describe('SqliteService integration', () => {
 
   before(async () => {
     const bytes = await createTestDbBytes();
-    await service.open(bytes, {
-      fileName: 'test.sqlite',
-      fileSizeBytes: bytes.byteLength,
-      hasWalFile: true,
-      walSizeBytes: 4096
-    });
+    await service.open({ main: bytes, wal: null, journal: null }, 'test.sqlite');
   });
 
   after(() => {
@@ -98,7 +88,7 @@ describe('SqliteService integration', () => {
   it('introspects schema tables, views, indexes, triggers, FKs, and metadata', () => {
     const schema = service.getSchema();
     assert.equal(schema.metadata.fileName, 'test.sqlite');
-    assert.equal(schema.metadata.hasWalFile, true);
+    assert.equal(schema.metadata.walPages, 0);
     assert.equal(schema.metadata.tableCount, 3);
     assert.equal(schema.metadata.viewCount, 1);
     assert.equal(schema.metadata.indexCount, 1);
@@ -366,7 +356,7 @@ describe('SqliteService integration', () => {
     const bytes = db.export();
     db.close();
     const svc = new SqliteService();
-    await svc.open(bytes, { fileName: 'fk.sqlite', fileSizeBytes: bytes.byteLength });
+    await svc.open({ main: bytes, wal: null, journal: null }, 'fk.sqlite');
     const { foreignKeys } = svc.getSchema().tables.find((t) => t.name === 'orders')!;
     const columns = ['user_id', 'country', 'code', 'ghost_id'];
     const jump = (column: string, row = [7, 'NZ', 'B', 1] as CellValue[]) =>
@@ -410,7 +400,7 @@ describe('SqliteService integration', () => {
     const bytes = db.export();
     db.close();
     const svc = new SqliteService();
-    await svc.open(bytes, { fileName: 't.sqlite', fileSizeBytes: bytes.byteLength });
+    await svc.open({ main: bytes, wal: null, journal: null }, 't.sqlite');
     const find = (column: string, value: string) =>
       svc.getRows({ table: 't', page: 1, pageSize: 10, filters: [{ id: 'f', column, op: 'equals', value }] }).rows;
     assert.deepEqual(find('k', '001'), [['001', 1]]);
@@ -434,7 +424,7 @@ describe('SqliteService integration', () => {
     const bytes = db.export();
     db.close();
     const svc = new SqliteService();
-    await svc.open(bytes, { fileName: 'b.sqlite', fileSizeBytes: bytes.byteLength });
+    await svc.open({ main: bytes, wal: null, journal: null }, 'b.sqlite');
     const { foreignKeys } = svc.getSchema().tables.find((t) => t.name === 'child')!;
     const { columns, rows } = svc.getRows({ table: 'child', page: 1, pageSize: 10 });
 

@@ -98,8 +98,8 @@ export interface DbMetadata {
   foreignKeysEnabled: boolean;
   userVersion: number;
   applicationId: number;
-  hasWalFile: boolean;
-  walSizeBytes: number;
+  /** Pages with recent changes, read from the -wal file. */
+  walPages: number;
   tableCount: number;
   viewCount: number;
   indexCount: number;
@@ -266,4 +266,5 @@ export interface QueryHistoryEntry {
 export interface ViewerConfig {
   defaultPageSize: number;
   maxQueryRows: number;
+  autoReload: boolean;
 }

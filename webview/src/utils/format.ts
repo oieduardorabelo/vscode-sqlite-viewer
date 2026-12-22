@@ -9,6 +9,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** After a reload, work that took longer than this does not run again by itself. */
+export const AUTO_RERUN_MAX_MS = 1000;
+
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   return n.toLocaleString(undefined, { maximumFractionDigits: 4 });

@@ -20,7 +20,7 @@ describe('completeSql', () => {
     db = new SQL.Database();
     db.run(DDL);
     const service = new SqliteService();
-    await service.open(db.export(), { fileName: 'x', fileSizeBytes: 1, hasWalFile: false, walSizeBytes: 0 });
+    await service.open({ main: db.export(), wal: null, journal: null }, 'x');
     schema = service.getSchema();
     service.dispose();
   });

@@ -14,10 +14,7 @@ async function source(): Promise<DbSource> {
   db.run(`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t (v) VALUES ('one'), ('two');`);
   const bytes = db.export();
   db.close();
-  return {
-    bytes,
-    context: { fileName: 't.sqlite', fileSizeBytes: bytes.byteLength, hasWalFile: false, walSizeBytes: 0 }
-  };
+  return { files: { main: bytes, wal: null, journal: null }, fileName: 't.sqlite' };
 }
 
 describe('DbClient', () => {

@@ -2,15 +2,16 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parentPort } from 'node:worker_threads';
-import { SqliteService, type OpenFileContext } from './sqliteService';
+import type { DatabaseFiles } from './sidecarFiles';
+import { SqliteService } from './sqliteService';
 import type { ExportFormat, ExportRequest } from './types';
 
 const CHUNK_CHARS = 1024 * 1024;
 const service = new SqliteService();
 
 const api = {
-  open: (bytes: Uint8Array, context: OpenFileContext) =>
-    service.open(bytes, context, fs.readFileSync(path.join(__dirname, 'sql-wasm.wasm'))),
+  open: (files: DatabaseFiles, fileName: string) =>
+    service.open(files, fileName, fs.readFileSync(path.join(__dirname, 'sql-wasm.wasm'))),
   getSchema: service.getSchema.bind(service),
   getRows: service.getRows.bind(service),
   executeQuery: service.executeQuery.bind(service),

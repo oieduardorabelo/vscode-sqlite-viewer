@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const TIMEOUT_MS = 90_000;
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
@@ -197,11 +198,12 @@ const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent =
  * On the first start of a new profile, a file can open before VS Code registers installed
  * extensions, and then it shows as text. Try again with a new copy.
  */
+let dbFile;
 async function openDatabase() {
   for (let attempt = 1; ; attempt++) {
-    const db = path.join(tmp, `demo-${attempt}.sqlite`);
-    fs.copyFileSync('samples/demo.sqlite', db);
-    cli('--reuse-window', db);
+    dbFile = path.join(tmp, `demo-${attempt}.sqlite`);
+    fs.copyFileSync('samples/demo.sqlite', dbFile);
+    cli('--reuse-window', dbFile);
     try {
       return await until('opens the database in the custom editor', selectTable('orders'), {
         limitMs: 8000
@@ -214,6 +216,7 @@ async function openDatabase() {
 }
 
 let failed = false;
+let writer;
 try {
   await until('starts VS Code', `Boolean(document.querySelector('.monaco-workbench .statusbar-item'))`, {
     inPage: true
@@ -252,6 +255,24 @@ try {
   await until('Restore brings it back', `
     if (doc.querySelector('.sql-textarea')?.value === 'SELECT 42;') return true;
     button('Restore my SQL')?.click(); return false;`);
+  // Another program writes, and keeps the file open, so the change is only in the -wal file
+  writer = new DatabaseSync(dbFile);
+  writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+  await until('shows the categories', `
+    if (${heading('categories')}) return true;
+    button('Data')?.click();
+    ${selectTable('categories').replace('return Boolean(item);', 'return false;')}`);
+  writer.exec(`UPDATE categories SET name = 'from the wal' WHERE id = 1`);
+  await until('shows a change from the -wal file', `
+    return all('.data-table td').some((td) => td.textContent.trim() === 'from the wal') && doc.body.textContent.includes('+ WAL');`);
+  await until('opens the Cell Inspector', `
+    if (doc.querySelector('.inspector')) return true;
+    all('.data-table td').find((td) => td.textContent.trim() === 'from the wal').click(); return false;`);
+  writer.exec(`UPDATE categories SET name = 'second change' WHERE id = 1`);
+  await until('does not reload while the inspector is open', `
+    return doc.body.textContent.includes('It reloads when you close') && !doc.body.textContent.includes('second change');`);
+  await pressKey('Escape');
+  await until('reloads when the inspector closes', `return doc.body.textContent.includes('second change');`);
   const settings = path.join(tmp, 'user', 'User', 'settings.json');
   fs.mkdirSync(path.dirname(settings), { recursive: true });
   fs.writeFileSync(settings, JSON.stringify({ 'workbench.colorTheme': 'Default Light Modern' }));
@@ -265,6 +286,7 @@ try {
   if (!stopped) await saveScreenshot('smoke-failure.png').catch((e) => console.error(e.message));
   console.error(fs.readFileSync(path.join(tmp, 'vscode.log'), 'utf8').slice(-4000));
 } finally {
+  writer?.close();
   vscode.kill();
   await Promise.race([exited, sleep(5000)]);
   if (!stopped) vscode.kill('SIGKILL');

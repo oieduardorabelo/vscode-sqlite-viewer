@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CellValue,
   ExportFormat,
@@ -8,6 +8,7 @@ import type {
   SortSpec
 } from '@shared/db/types';
 import {
+  AUTO_RERUN_MAX_MS,
   cellToPlainString,
   compareNumericCells,
   formatNumber,
@@ -29,6 +30,7 @@ import {
 } from './Icons';
 
 interface QueryEditorProps {
+  reloadToken: number;
   schema: SchemaSnapshot;
   selectedObject: string | null;
   sql: string;
@@ -50,6 +52,7 @@ interface QueryEditorProps {
 }
 
 export const QueryEditor: React.FC<QueryEditorProps> = ({
+  reloadToken,
   schema,
   selectedObject,
   sql,
@@ -118,6 +121,28 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
       setRunning(false);
     }
   };
+
+  // The rows are from the old file now, and the inspector would read other rows from the new one
+  const shownTokenRef = useRef(reloadToken);
+  useEffect(() => {
+    if (shownTokenRef.current === reloadToken) return;
+    shownTokenRef.current = reloadToken;
+    if (!result) return;
+    const showResult = (next: QueryResponse | null, message: string | null) => {
+      if (shownTokenRef.current !== reloadToken) return;
+      setResult(next);
+      setError(message);
+      onResultChange?.(next);
+    };
+    if (result.executionMs > AUTO_RERUN_MAX_MS) {
+      showResult(null, 'The file changed, and this query is slow. Run it again to see new rows.');
+      return;
+    }
+    host.runQuery(executedSql, maxQueryRows).then(
+      (next) => showResult(next, null),
+      (err: Error) => showResult(null, err.message)
+    );
+  }, [reloadToken]);
 
   const handleExport = async (format: ExportFormat) => {
     if (!executedSql) return;
