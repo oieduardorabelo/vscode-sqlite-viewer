@@ -77,7 +77,9 @@ const env = { ...process.env };
 for (const key of Object.keys(env)) {
   if (key.startsWith('VSCODE_') || key === 'ELECTRON_RUN_AS_NODE') delete env[key];
 }
+// Ubuntu blocks the Electron sandbox, so every start of VS Code needs --no-sandbox
 const profile = [
+  '--no-sandbox',
   `--user-data-dir=${path.join(tmp, 'user')}`,
   `--extensions-dir=${path.join(tmp, 'ext')}`
 ];
@@ -94,7 +96,6 @@ const vscode = spawn(
   [
     ...profile,
     `--remote-debugging-port=${port}`,
-    '--no-sandbox',
     '--disable-gpu',
     '--disable-updates',
     '--disable-telemetry',
@@ -167,7 +168,7 @@ async function openDatabase() {
       });
     } catch (err) {
       if (stopped || Date.now() >= deadline) throw err;
-      console.log(`Attempt ${attempt} opened too early, trying again`);
+      console.log(`Attempt ${attempt} did not show the viewer, trying again`);
     }
   }
 }
