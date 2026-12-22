@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.2
+
 **New**
 
 - **Large files:** SQLite now runs in its own thread, so a slow query, search or export never blocks VS Code. Tested with files up to 1.8 GB. The warning before loading now starts at 500 MB (was 150 MB).
