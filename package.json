@@ -1,6 +1,6 @@
 {
   "name": "vscode-sqlite-viewer",
-  "displayName": "SQLite Scope",
+  "displayName": "SQLite Viewer: Grid, SQL & ER Diagram",
   "description": "Fast, read-only SQLite viewer with data grid, cell inspector, SQL query editor, interactive ER diagram, charts, and CSV/JSON export.",
   "version": "0.2.0",
   "publisher": "oieduardorabelo",
@@ -35,7 +35,7 @@
     "customEditors": [
       {
         "viewType": "sqliteViewer.database",
-        "displayName": "SQLite Scope",
+        "displayName": "SQLite Viewer",
         "selector": [
           { "filenamePattern": "*.sqlite" },
           { "filenamePattern": "*.sqlite3" },
@@ -50,12 +50,12 @@
       {
         "command": "sqliteViewer.openDatabase",
         "title": "Open Database...",
-        "category": "SQLite Scope"
+        "category": "SQLite Viewer"
       },
       {
         "command": "sqliteViewer.openWithViewer",
-        "title": "Open with SQLite Scope",
-        "category": "SQLite Scope"
+        "title": "Open with SQLite Viewer",
+        "category": "SQLite Viewer"
       }
     ],
     "menus": {
@@ -68,7 +68,7 @@
       ]
     },
     "configuration": {
-      "title": "SQLite Scope",
+      "title": "SQLite Viewer",
       "properties": {
         "sqliteViewer.defaultPageSize": {
           "type": "number",

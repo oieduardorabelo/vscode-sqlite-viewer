@@ -1,4 +1,4 @@
-# SQLite Scope for VS Code
+# SQLite Viewer for VS Code
 
 A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLite databases — powered by **sql.js (WASM)** and **React + Vite**.
 
@@ -66,9 +66,9 @@ Or in VS Code: **Extensions** sidebar → **`⋯`** → **Install from VSIX...**
 
 ## Usage
 
-- Click any `.sqlite`, `.sqlite3`, `.db`, `.db3`, or `.s3db` file in the Explorer — it opens automatically in **SQLite Scope**.
-- Or run **`SQLite Scope: Open Database...`** from the Command Palette.
-- Or right-click a database file in the Explorer → **Open with SQLite Scope**.
+- Click any `.sqlite`, `.sqlite3`, `.db`, `.db3`, or `.s3db` file in the Explorer — it opens automatically in **SQLite Viewer**.
+- Or run **`SQLite Viewer: Open Database...`** from the Command Palette.
+- Or right-click a database file in the Explorer → **Open with SQLite Viewer**.
 - Try it immediately on the included sample database [samples/demo.sqlite](samples/demo.sqlite):
   ```bash
   code samples/demo.sqlite
