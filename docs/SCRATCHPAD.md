@@ -29,11 +29,15 @@ Running log of decisions, discoveries, gotchas, and verification checks as we bu
 
 ## Progress Log
 - Initialized `docs/IDEAS.md`, `docs/PLAN.md`, `docs/SCRATCHPAD.md`, `.gitignore`, and `README.md`.
-- Built `package.json`, `tsconfig.json`, `esbuild.mjs`, `.vscode/launch.json`, `.vscode/tasks.json`, and Vite+React webview config (`1531a1f`).
-- Implemented `src/db/types.ts`, `src/db/sqlUtils.ts`, `src/db/sqliteService.ts`, `src/protocol/messages.ts`, `src/editor/sqliteEditorProvider.ts`, and `src/extension.ts` (`d6c9133`).
-- Built React webview UI: theme CSS, typed host RPC bridge, `Sidebar`, `DataGrid` (paging/sort/filter/DDL/resize), `CellInspector` (JSON/text/hex/image BLOB), `QueryEditor` (run/format/snippets/history/export), `ErDiagram` (auto-layout/drag/pan/zoom/SVG export), and `StatsPanel` (column profile, histograms, quick chart builder) (`e437c4d`).
+- Built `package.json`, `tsconfig.json`, `esbuild.mjs`, `.vscode/launch.json`, `.vscode/tasks.json`, and Vite+React webview config (`b7f7a43`).
+- Implemented `src/db/types.ts`, `src/db/sqlUtils.ts`, `src/db/sqliteService.ts`, `src/protocol/messages.ts`, `src/editor/sqliteEditorProvider.ts`, and `src/extension.ts` (`f891059`).
+- Built React webview UI: theme CSS, typed host RPC bridge, `Sidebar`, `DataGrid` (paging/sort/filter/DDL/resize), `CellInspector` (JSON/text/hex/image BLOB), `QueryEditor` (run/format/snippets/history/export), `ErDiagram` (auto-layout/drag/pan/zoom/SVG export), and `StatsPanel` (column profile, histograms, quick chart builder) (`f690067`).
 - Added `scripts/createSampleDb.mjs` -> `samples/demo.sqlite` (102 KB; 9 tables incl. `WITHOUT ROWID` & self-FK, 1 view, 5 indexes, 1 trigger, JSON, long truncated text, PNG/SVG/binary BLOBs).
 - Added `scripts/runTests.mjs`, `tests/sqlUtils.test.ts`, and `tests/sqliteService.test.ts`: **15/15 passing (92 ms)**, zero TypeScript errors across extension host & webview, clean `esbuild` + `vite` production builds.
+- `v0.2.0`: FK row jump, grid keyboard navigation, row copy (JSON / Markdown), open in SQL, PNG icon, MIT license, and public GitHub repo.
+  - FK targets are resolved once in `src/db/foreignKeys.ts`. `PRAGMA foreign_key_list` gives no column for `REFERENCES parent`, and gives names as typed in the DDL.
+  - VS Code forwards webview keydown events to the workbench. The grid stops `Cmd/Ctrl+Shift+C`, or VS Code also opens an external terminal.
+  - Grid text over 2,000 chars is only a preview, so copy loads the full text first.
 
 ## Smoke Check Checklist
 - [x] `dist/extension.js` bundled cleanly with `vscode` external
