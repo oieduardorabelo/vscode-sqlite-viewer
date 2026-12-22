@@ -1,0 +1,8 @@
+#!/bin/sh
+# Turned on by "npm install" (see "prepare" in package.json)
+if [ -z "$(git config --local user.email)" ]; then
+  echo "This repo is public. Set the email for its commits first:"
+  echo "  git config --local user.email <email>"
+  exit 1
+fi
+exec npm run --silent check

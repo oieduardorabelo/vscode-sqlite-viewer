@@ -87,14 +87,13 @@ git clone https://github.com/oieduardorabelo/vscode-sqlite-viewer.git
 cd vscode-sqlite-viewer
 npm install
 npm run create-sample-db   # regenerates samples/demo.sqlite
-npm run typecheck          # strict TS check (extension host + webview)
-npm run build              # esbuild extension + sql-wasm.wasm + vite webview
-npm test                   # unit + integration tests (node --test)
-npm run package            # builds the .vsix
-npm run test:smoke -- *.vsix  # opens the .vsix in a real VS Code and clicks through it
+npm run check              # all checks: types, tests, build, changelog, package
+npm run test:smoke         # opens the .vsix in a real VS Code and clicks through it
 ```
 
-To install your own build, run `npm run build && npm run package`, then `code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force`, and reload the VS Code window.
+To install your own build, run `npm run check`, then `code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force`, and reload the VS Code window.
+
+`npm install` also turns on a pre-push hook that runs `npm run check`. More rules for people and AI agents are in [AGENTS.md](AGENTS.md).
 
 Press **F5** in VS Code to launch an Extension Development Host pre-opened with `samples/demo.sqlite`.
 

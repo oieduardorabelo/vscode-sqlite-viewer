@@ -117,6 +117,8 @@
     "dev:webview": "vite --config webview/vite.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
     "test": "node scripts/runTests.mjs",
+    "check": "node scripts/check.mjs",
+    "prepare": "git config core.hooksPath .githooks || true",
     "test:smoke": "node scripts/smokeTest.mjs",
     "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies",
     "create-sample-db": "node scripts/createSampleDb.mjs"

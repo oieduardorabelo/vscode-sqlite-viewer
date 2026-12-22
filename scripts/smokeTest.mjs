@@ -1,5 +1,5 @@
 // Installs the .vsix in a real VS Code with an empty profile, and drives the webview over the DevTools protocol.
-// Usage: node scripts/smokeTest.mjs <file.vsix>
+// Usage: node scripts/smokeTest.mjs [file.vsix], default is the .vsix of the current version
 // VSCODE_VERSION picks the version to download, VSCODE_PATH uses an installed one.
 import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath } from '@vscode/test-electron';
 import assert from 'node:assert/strict';
@@ -10,8 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 const TIMEOUT_MS = 45_000;
-const vsix = path.resolve(process.argv[2] ?? '');
-assert.ok(vsix.endsWith('.vsix') && fs.existsSync(vsix), 'Pass the path of a .vsix file');
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const vsix = path.resolve(process.argv[2] ?? `${pkg.name}-${pkg.version}.vsix`);
+assert.ok(fs.existsSync(vsix), `${vsix} does not exist. Run: npm run check`);
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
