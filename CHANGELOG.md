@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0
+
 - **Recent writes:** rows that are only in the `-wal` file now show, so you see what SQLite sees while your app runs. Before, only the main file was read. A transaction that did not finish, in `-wal` or `-journal`, is left out.
 - **Automatic reload:** the database loads again when another program changes it. Your table, page, filters, and SQL stay. It waits while a query runs or the Cell Inspector is open. Turn it off with `sqliteViewer.autoReload`.
 - **Fixed:** the file was read in one pass, so a write at the same moment could give a broken copy. Now the files are checked to belong together.
