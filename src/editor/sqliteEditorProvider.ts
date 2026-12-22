@@ -190,7 +190,7 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
           case 'copyText':
             await vscode.env.clipboard.writeText(msg.text);
             if (msg.label) {
-              void vscode.window.setStatusBarMessage(`SQLite Viewer: Copied ${msg.label}`, 2500);
+              void vscode.window.setStatusBarMessage(`SQLite Scope: Copied ${msg.label}`, 2500);
             }
             return;
 
@@ -396,7 +396,7 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     <meta http-equiv="Content-Security-Policy" content="${csp}" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="stylesheet" href="${styleUri}" />
-    <title>SQLite Viewer</title>
+    <title>SQLite Scope</title>
   </head>
   <body>
     <div id="root"></div>
