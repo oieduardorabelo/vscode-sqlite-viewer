@@ -50,7 +50,7 @@ cd vscode-sqlite-viewer
 npm install
 npm run build
 npm test
-npx --yes @vscode/vsce package --no-dependencies --no-rewrite-relative-links
+npm run package
 code --install-extension sqlite-viewer-grid-sql-er-*.vsix --force
 ```
 
@@ -105,6 +105,15 @@ npm test                   # unit + integration tests (node --test)
 ```
 
 Press **F5** in VS Code to launch an Extension Development Host pre-opened with `samples/demo.sqlite`.
+
+### Release
+
+```bash
+npm version patch          # bumps package.json, commits, and creates the tag
+git push --follow-tags     # the tag starts the Publish workflow
+```
+
+The workflow runs all checks, then publishes to the VS Code Marketplace with Trusted Publishing (no stored token).
 
 ## Project Docs
 

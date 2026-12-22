@@ -101,6 +101,7 @@
     "dev:webview": "vite --config webview/vite.config.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
     "test": "node scripts/runTests.mjs",
+    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --no-rewrite-relative-links",
     "create-sample-db": "node scripts/createSampleDb.mjs"
   },
   "dependencies": {
