@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Query plan:** the new **Explain** button shows how SQLite runs a query, and marks full table scans and temporary indexes.
+- **Export as SQL:** `CREATE TABLE`, `INSERT` rows, and indexes. Values keep their exact type, so an import gives the same table back.
+- **Export as Markdown:** for issues, docs, and chats.
+- **Fixed:** query results with the columns `x` and `X` now get different names, because SQLite sees them as the same name.
+- **Fixed:** a byte order mark at the start of a text was removed.
+- **Fixed:** clearing the history while a query runs did not work.
+
 ## 0.4.0
 
 - **Recent writes:** rows that are only in the `-wal` file now show, so you see what SQLite sees while your app runs. Before, only the main file was read. A transaction that did not finish, in `-wal` or `-journal`, is left out.
