@@ -5,11 +5,17 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      bump:
+        description: Build the next version (patch, minor or major)
+        type: string
+        default: ''
 
-# A new push cancels the older run of the same branch, but never a release
+# A new push cancels the older run of the same branch, but never a release.
+# github.workflow is the caller, so releases have their own group.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
@@ -26,6 +32,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - if: inputs.bump != ''
+        run: node scripts/prepareRelease.mjs "$BUMP"
+        env:
+          BUMP: ${{ inputs.bump }}
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

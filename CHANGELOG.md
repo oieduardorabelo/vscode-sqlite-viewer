@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.2.1
 
 - **SQL editor:** when "Open in SQL", a snippet, or a history item replaces SQL you wrote, **Restore my SQL** brings it back.
