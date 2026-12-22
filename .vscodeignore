@@ -13,3 +13,4 @@ esbuild.mjs
 package-lock.json
 **/*.ts
 dist/**/*.map
+media/screenshots/**

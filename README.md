@@ -5,6 +5,24 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 [![GitHub Repository](https://img.shields.io/badge/github-oieduardorabelo%2Fvscode--sqlite--viewer-blue)](https://github.com/oieduardorabelo/vscode-sqlite-viewer)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+## Screenshots
+
+### Data grid and cell inspector
+
+![Data grid and cell inspector](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/data-grid.png)
+
+### SQL editor
+
+![SQL editor](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/sql-editor.png)
+
+### ER diagram
+
+![ER diagram](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/er-diagram.png)
+
+### Stats and charts
+
+![Stats and charts](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/stats-charts.png)
+
 ## Features
 
 - **Portable & Safe**: Pure WASM engine (`sql.js`) with `CustomReadonlyEditorProvider` and a comment/literal-aware read-only SQL validator. Works on macOS, Linux, Windows, and Remote workspaces with zero native rebuilds.
