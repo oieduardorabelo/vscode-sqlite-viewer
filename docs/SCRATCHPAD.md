@@ -1,0 +1,31 @@
+# Engineering Scratchpad
+
+Running log of decisions, discoveries, gotchas, and verification checks as we build the extension end to end.
+
+## Environment Notes (2026-12-22)
+- OS: macOS
+- Node: `v26.15.1`
+- npm: `12.2.3`
+- Git: `2.98.0`
+- Repo started completely empty with no prior commits.
+- User choices locked in:
+  - Read-only viewer for v1 (browse, filter/sort/paginate, SELECT queries, export CSV/JSON)
+  - `sql.js` (WASM) engine for portability & zero native deps
+  - React + Vite for webview UI
+  - All 4 visualization features: ER diagram, SQL query editor w/ history, cell inspector & CSV/JSON export, summary stats & charts
+  - Keep ideas, scratchpads, and plans inside the repo and commit as we go
+
+## Design Notes & Gotchas to Watch
+- **sql.js WASM path**: In bundled VS Code extensions, `locateFile` should point directly to `path.join(extensionUri.fsPath, 'dist', 'sql-wasm.wasm')` (or `wasmBinary` read via `fs.readFile` — passing `wasmBinary` is even more reliable across virtual/remote filesystems!).
+- **Read-only SQL guard**: Must NOT naively regex-search for `DROP` or `DELETE` because column names (`deleted_at`), string literals (`'DROP TABLE foo'`), or comments (`-- delete old`) would false-positive. Solution: write a tiny character-level SQL lexer that strips `-- line` comments, `/* block */` comments, `'single'`, `"double"`, and `` `backtick` `` literals/identifiers, splits on `;`, then inspects the first keyword (and handles `PRAGMA key = val` vs `PRAGMA key` / `PRAGMA table_info(...)`).
+- **PRAGMA safety**: Allow read-only `PRAGMA` calls without `=` (e.g. `PRAGMA table_info(x)`, `PRAGMA database_list`, `PRAGMA foreign_keys`), and block assignment forms (`PRAGMA ... = ...`) and mutating pragmas like `writable_schema`, `wal_checkpoint`, `optimize`, `shrink_memory`, `incremental_vacuum`.
+- **Large cells & BLOBs over postMessage**: Keep grid payloads small. Convert `Uint8Array` cells into structured preview objects (`{ kind: 'blob', byteLength, hexPreview, mime }`) and cap inline text at `MAX_GRID_TEXT_LENGTH = 2000`. Fetch full content only when inspecting or exporting.
+- **SQLite `WITHOUT ROWID` / views / composite PKs**: Never assume a `rowid` column exists. Use `SELECT *` with `LIMIT ? OFFSET ?` for paging, and `COUNT(*)` for total rows. For lazy `getCell`, pass the exact table/view, column, and row offset (or `rowid` when available, otherwise `LIMIT 1 OFFSET ?` matching the current sort/filter).
+- **CSP + Vite**: Use `vite` with `base: './'` and fixed filenames (`assets/index.js`, `assets/index.css`) so the extension provider can inject a fresh cryptographic nonce on the `<script type="module">` tag cleanly without manifest parsing. Also make sure the webview does NOT emit inline event handlers.
+- **Theme adaptation**: Map all surfaces, borders, badges, accents, and chart series to VS Code theme CSS variables with tasteful fallback colors so it also previews cleanly in a regular browser via `vite dev`.
+- **Charting & ER diagram without heavy deps**: Pure React + SVG keeps the VSIX tiny, loads instantly, respects VS Code themes natively, and gives us full control over interactions (hover tooltips, drag/pan/zoom, crow's-foot FK lines, SVG export).
+- **TypeScript & `sql.js`**: Install `@types/sql.js` (or provide a tiny `src/db/sql.js.d.ts` if needed) so strict TS passes with zero `any` leaks.
+- **Package icon**: VS Code expects a PNG icon for marketplace packaging (SVG is disallowed by `vsce`). We can generate a clean minimalist PNG icon or check if we should add one during polish.
+
+## Progress Log
+- Initialized `docs/IDEAS.md`, `docs/PLAN.md`, `docs/SCRATCHPAD.md`, `.gitignore`, and `README.md`.
