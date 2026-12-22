@@ -71,8 +71,6 @@ const executable =
   process.env.VSCODE_PATH ?? (await downloadAndUnzipVSCode(process.env.VSCODE_VERSION ?? 'stable'));
 // Short path: VS Code puts a unix socket in the profile folder, and long paths fail
 const tmp = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp', 'svs-'));
-const db = path.join(tmp, 'demo.sqlite');
-fs.copyFileSync('samples/demo.sqlite', db);
 
 const port = await freePort();
 const env = { ...process.env };
@@ -83,16 +81,17 @@ const profile = [
   `--user-data-dir=${path.join(tmp, 'user')}`,
   `--extensions-dir=${path.join(tmp, 'ext')}`
 ];
-execFileSync(
-  resolveCliPathFromVSCodeExecutablePath(executable),
-  [...profile, '--install-extension', vsix],
-  { env, stdio: 'inherit', timeout: TIMEOUT_MS }
-);
+const cli = (...args) =>
+  execFileSync(resolveCliPathFromVSCodeExecutablePath(executable), [...profile, ...args], {
+    env,
+    stdio: 'inherit',
+    timeout: TIMEOUT_MS
+  });
+cli('--install-extension', vsix);
 const log = fs.openSync(path.join(tmp, 'vscode.log'), 'w');
 const vscode = spawn(
   executable,
   [
-    db,
     ...profile,
     `--remote-debugging-port=${port}`,
     '--no-sandbox',
@@ -122,15 +121,19 @@ async function saveScreenshot(file) {
 
 const deadline = Date.now() + TIMEOUT_MS;
 /** Retries until the check returns a truthy value. */
-async function until(label, body) {
+async function until(label, body, { inPage = false, limitMs = Infinity } = {}) {
   let last;
-  while (Date.now() < deadline) {
+  const end = Math.min(deadline, Date.now() + limitMs);
+  while (Date.now() < end) {
     if (stopped) throw new Error(`${label}: ${stopped}`);
     try {
       const targets = await listTargets();
       last = targets.map((t) => `${t.type} ${t.url.slice(0, 60)}`);
-      for (const target of targets.filter((t) => t.url.startsWith('vscode-webview://'))) {
-        const value = await evaluate(target, inWebview(body));
+      const matches = targets.filter((t) =>
+        inPage ? t.type === 'page' : t.url.startsWith('vscode-webview://')
+      );
+      for (const target of matches) {
+        const value = await evaluate(target, inPage ? body : inWebview(body));
         if (value) {
           console.log(`✔ ${label}`);
           return value;
@@ -149,9 +152,32 @@ const selectTable = (name) =>
    item?.click(); return Boolean(item);`;
 const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent === '${name}'`;
 
+/**
+ * On the first start of a new profile, a file can open before VS Code registers installed
+ * extensions, and then it shows as text. Try again with a new copy.
+ */
+async function openDatabase() {
+  for (let attempt = 1; ; attempt++) {
+    const db = path.join(tmp, `demo-${attempt}.sqlite`);
+    fs.copyFileSync('samples/demo.sqlite', db);
+    cli('--reuse-window', db);
+    try {
+      return await until('opens the database in the custom editor', selectTable('orders'), {
+        limitMs: 8000
+      });
+    } catch (err) {
+      if (stopped || Date.now() >= deadline) throw err;
+      console.log(`Attempt ${attempt} opened too early, trying again`);
+    }
+  }
+}
+
 let failed = false;
 try {
-  await until('opens the database in the custom editor', selectTable('orders'));
+  await until('starts VS Code', `Boolean(document.querySelector('.monaco-workbench .statusbar-item'))`, {
+    inPage: true
+  });
+  await openDatabase();
   await until('loads rows through the extension host', `return ${heading('orders')} && all('.fk-jump-btn').length > 0;`);
   await until('has a foreign-key jump', `all('.fk-jump-btn')[0].click(); return true;`);
   await until(
