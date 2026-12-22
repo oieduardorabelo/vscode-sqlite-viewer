@@ -1,6 +1,6 @@
 // Installs the .vsix in a real VS Code with an empty profile, and drives the webview over the DevTools protocol.
 // Usage: node scripts/smokeTest.mjs [file.vsix], default is the .vsix of the current version
-// SMOKE_SCREENSHOTS=folder saves a picture of each view in the light theme.
+// SMOKE_SCREENSHOTS=folder saves the README pictures, and each view in the light theme.
 // VSCODE_VERSION picks the version to download, VSCODE_PATH uses an installed one.
 import { downloadAndUnzipVSCode, resolveCliPathFromVSCodeExecutablePath } from '@vscode/test-electron';
 import assert from 'node:assert/strict';
@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const TIMEOUT_MS = 90_000;
+const TIMEOUT_MS = 300_000;
+const STEP_TIMEOUT_MS = 45_000;
 const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const vsix = path.resolve(process.argv[2] ?? `${pkg.name}-${pkg.version}.vsix`);
 assert.ok(fs.existsSync(vsix), `${vsix} does not exist. Run: npm run check`);
@@ -94,7 +95,7 @@ const cli = (...args) =>
   execFileSync(
     quote(resolveCliPathFromVSCodeExecutablePath(executable)),
     [...profile, ...args].map(quote),
-    { env, shell, stdio: 'inherit', timeout: TIMEOUT_MS }
+    { env, shell, stdio: 'inherit', timeout: 90_000 }
   );
 try {
   cli('--install-extension', vsix);
@@ -102,6 +103,17 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
   throw err;
 }
+const settingsFile = path.join(tmp, 'user', 'User', 'settings.json');
+function writeSettings(theme) {
+  fs.mkdirSync(path.dirname(settingsFile), { recursive: true });
+  const settings = {
+    'workbench.colorTheme': theme,
+    // The save dialog of the system can not be driven, this one is HTML
+    'files.simpleDialog.enable': true
+  };
+  fs.writeFileSync(settingsFile, JSON.stringify(settings));
+}
+writeSettings('Default Dark Modern');
 const log = fs.openSync(path.join(tmp, 'vscode.log'), 'w');
 const vscode = spawn(
   executable,
@@ -135,7 +147,7 @@ async function saveScreenshot(file) {
 
 const deadline = Date.now() + TIMEOUT_MS;
 /** Retries until the check returns a truthy value. */
-async function until(label, body, { inPage = false, limitMs = Infinity } = {}) {
+async function until(label, body, { inPage = false, limitMs = STEP_TIMEOUT_MS } = {}) {
   let last;
   const end = Math.min(deadline, Date.now() + limitMs);
   while (Date.now() < end) {
@@ -182,16 +194,105 @@ async function pressKey(key) {
 }
 
 const screenshots = process.env.SMOKE_SCREENSHOTS;
+const PICTURE = { width: 1360, height: 800 };
 if (screenshots) fs.mkdirSync(screenshots, { recursive: true });
 async function showView(name, ready) {
   await until(`${name} view shows in the light theme`, `
     if (!doc.body.classList.contains('vscode-light')) return false;
     if (${ready}) return true;
     button('${name}')?.click(); return false;`);
-  if (!screenshots) return;
-  await sleep(500);
-  await saveScreenshot(path.join(screenshots, `${name.replace(/\W+/g, '-')}.png`));
+  await savePicture(`light-${name.replace(/\W+/g, '-').toLowerCase()}`);
 }
+/** A picture of only the webview, with the same size on each computer. */
+async function savePicture(name, prepare = '') {
+  if (!screenshots) return;
+  const page = (await listTargets()).find((t) => t.type === 'page');
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => Object.assign(ws, { onopen: resolve, onerror: reject }));
+  let id = 0;
+  // The size is only kept while this connection is open
+  const call = (method, params) =>
+    new Promise((resolve, reject) => {
+      const own = ++id;
+      ws.addEventListener('message', ({ data }) => {
+        const msg = JSON.parse(data);
+        if (msg.id === own) msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+      });
+      ws.send(JSON.stringify({ id: own, method, params }));
+    });
+  const setSize = async (width, height) => {
+    const size = { width, height, deviceScaleFactor: 2, mobile: false };
+    await call('Emulation.setDeviceMetricsOverride', size);
+    await sleep(1200);
+    const { result } = await call('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => { const { x, y, width, height } = document.querySelector('iframe.webview').getBoundingClientRect(); return { x, y, width, height }; })()`
+    });
+    return result.value;
+  };
+  try {
+    const first = await setSize(1700, 1000);
+    const clip = await setSize(1700 + PICTURE.width - first.width, 1000 + PICTURE.height - first.height);
+    await call('Runtime.evaluate', {
+      expression: `document.querySelector('.notifications-toasts')?.style.setProperty('visibility', 'hidden')`
+    });
+    if (prepare) {
+      await until(`prepares the picture ${name}`, prepare);
+      await sleep(500);
+    }
+    const { data } = await call('Page.captureScreenshot', { format: 'png', clip: { ...clip, scale: 1 } });
+    const file = path.join(screenshots, `${name}.png`);
+    fs.writeFileSync(file, Buffer.from(data, 'base64'));
+    console.error(`Picture: ${file}`);
+  } finally {
+    ws.close();
+  }
+}
+
+const press = (text) => `const b = button('${text}'); if (!b || b.disabled) return false; b.click(); return true;`;
+const setValue = (selector, value, event = 'input') => `
+  const el = doc.querySelector(${JSON.stringify(selector)});
+  // The options of a select can still be loading
+  if (!el || (el.tagName === 'SELECT' && ![...el.options].some((o) => o.value === ${JSON.stringify(value)}))) return false;
+  const win = doc.defaultView;
+  const type = { INPUT: win.HTMLInputElement, SELECT: win.HTMLSelectElement }[el.tagName];
+  Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+  el.dispatchEvent(new win.Event('${event}', { bubbles: true }));
+  return true;`;
+const rowCount = `all('.data-table tbody tr').length`;
+const status = (text) => `return doc.querySelector('.pagination [role=status]')?.textContent.includes('${text}');`;
+
+/** Every control needs a name for screen readers. */
+async function checkNames(view) {
+  const missing = await until(`names all controls of ${view}`, `
+    const hasName = (e) => ['aria-label', 'title'].some((a) => e.getAttribute(a)?.trim()) || (e.tagName !== 'SELECT' && e.textContent.trim());
+    const list = all('button, input, select, textarea, [role=button], [role=grid], [role=img], aside').filter((e) => !hasName(e));
+    return { list: list.map((e) => e.outerHTML.slice(0, 200)) };`);
+  assert.deepEqual(missing.list, []);
+}
+
+async function acceptSaveDialog(fileName) {
+  await until(`saves ${fileName}`, `(() => {
+    const box = [...document.querySelectorAll('.quick-input-widget')].find((e) => e.style.display !== 'none');
+    if (!box?.querySelector('input.input')?.value.endsWith('${fileName}')) return false;
+    const ok = [...box.querySelectorAll('.monaco-button')].find((b) => b.textContent.trim() === 'OK');
+    ok?.click(); return Boolean(ok);
+  })()`, { inPage: true });
+}
+
+/** Exports what the view shows, and returns the text of the new file. */
+async function exportAs(label, fileName) {
+  const file = path.join(path.dirname(dbFile), fileName);
+  await until(`opens the export menu for ${label}`, `
+    if (doc.querySelector('[role=menu]')) return true;
+    const b = button('Export'); if (b && !b.disabled) b.click(); return false;`);
+  await until(`picks ${label}`, `
+    all('[role=menuitem]').find((e) => e.textContent.includes('Export as ${label}')).click(); return true;`);
+  await acceptSaveDialog(fileName);
+  await until(`says that ${fileName} is ready`, `document.body.textContent.includes('Exported to ${fileName}')`, { inPage: true });
+  return fs.readFileSync(file, 'utf8');
+}
+
 const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent === '${name}'`;
 
 /**
@@ -201,7 +302,8 @@ const heading = (name) => `doc.querySelector('.table-heading h2')?.textContent =
 let dbFile;
 async function openDatabase() {
   for (let attempt = 1; ; attempt++) {
-    dbFile = path.join(tmp, `demo-${attempt}.sqlite`);
+    dbFile = path.join(tmp, String(attempt), 'demo.sqlite');
+    fs.mkdirSync(path.dirname(dbFile));
     fs.copyFileSync('samples/demo.sqlite', dbFile);
     cli('--reuse-window', dbFile);
     try {
@@ -213,6 +315,42 @@ async function openDatabase() {
       console.log(`Attempt ${attempt} did not show the viewer, trying again`);
     }
   }
+}
+
+/** The pictures of the README. */
+async function savePictures() {
+  await until('opens orders for the picture', `
+    if (${heading('orders')} && ${rowCount} === 100) return true;
+    button('Data')?.click();
+    ${selectTable('orders').replace('return Boolean(item);', 'return false;')}`);
+  await until('selects a foreign key', `all('.data-table tbody tr')[1].cells[2].click(); return true;`);
+  await savePicture('data-grid');
+  await pressKey('Escape');
+  const sql = 'SELECT c.full_name, c., count(*) AS orders, sum(o.total_amount) AS total\nFROM customers c JOIN orders o ON o.customer_id = c.id\nGROUP BY c.id ORDER BY total DESC;';
+  await until('types the query', typeSql(sql.replace(' c.,', '')));
+  await until('runs the query', press('Run'));
+  await until('shows its rows', `return ${rowCount} > 5;`);
+  await until('hides the history for the picture', `
+    if (!doc.querySelector('.query-history')) return true;
+    all('button').find((b) => b.textContent.startsWith('History')).click(); return false;`);
+  await until('types the start of a column', typeSql(sql, sql.indexOf('c.,') + 2));
+  await until('shows suggestions', `return all('.completion-item').length > 3;`);
+  await savePicture('sql-editor');
+  await until('types a query for the plan', typeSql('SELECT c.full_name, o.status, o.notes\nFROM orders o JOIN customers c ON c.id = o.customer_id\nORDER BY o.notes;'));
+  await until('explains it', press('Explain'));
+  await until('shows the plan', `return Boolean(doc.querySelector('.plan-step-slow'));`);
+  await savePicture('query-plan');
+  await until('hides the views', `
+    if (button('Show views')) return true;
+    (button('Hide views') ?? button('ER Diagram')).click(); return false;`);
+  await until('resets the layout', press('Reset layout'));
+  await savePicture('er-diagram', `button('Fit').click(); return true;`);
+  await until('opens the stats', `
+    if (doc.querySelector('[aria-label=Table]')) return true;
+    (button('Column Profile') ?? button('Stats & Charts')).click(); return false;`);
+  await until('picks products', setValue('[aria-label=Table]', 'products', 'change'));
+  await until('shows the stats of products', `return all('.stat-card-name').some((e) => e.textContent === 'sku');`);
+  await savePicture('stats-charts');
 }
 
 let failed = false;
@@ -240,18 +378,12 @@ try {
   await until('Explain marks the full table scan', `
     if (doc.querySelector('.plan-step-slow')?.textContent.includes('SCAN o')) return true;
     button('Explain')?.click(); return false;`);
-  if (screenshots) await saveScreenshot(path.join(screenshots, 'Plan.png'));
   await until('types an alias and a dot', typeSql('SELECT o. FROM orders o;', 9));
   await until('suggests columns of that table', `return all('.completion-label').some((e) => e.textContent === 'customer_id');`);
   await pressKey('ArrowDown');
   await pressKey('Enter');
   await until('Enter accepts the second one', `
     return doc.querySelector('.sql-textarea').value === 'SELECT o.customer_id FROM orders o;' && !doc.querySelector('.completion-list');`);
-  if (screenshots) {
-    await until('types part of a column', typeSql('SELECT o.status, c.\nFROM orders o JOIN customers c ON c.id = o.customer_id;', 19));
-    await until('shows suggestions', `return all('.completion-item').length > 3;`);
-    await saveScreenshot(path.join(screenshots, 'Autocomplete.png'));
-  }
   await until('types a query again', typeSql('SELECT 42;'));
   await until('Open in SQL replaces it', `
     if (doc.querySelector('.sql-textarea')?.value.includes('FROM "customers"')) return true;
@@ -259,6 +391,171 @@ try {
   await until('Restore brings it back', `
     if (doc.querySelector('.sql-textarea')?.value === 'SELECT 42;') return true;
     button('Restore my SQL')?.click(); return false;`);
+  // Data grid
+  const demo = new DatabaseSync('samples/demo.sqlite', { readOnly: true });
+  const orders = demo.prepare('SELECT * FROM orders').all();
+  await until('goes back to orders', `
+    if (${heading('orders')} && !button('Filter (1)')) return true;
+    button('Data')?.click();
+    ${selectTable('orders').replace('return Boolean(item);', 'return false;')}`);
+  await until('shows the first page', status(`1–100 of ${orders.length}`));
+  await checkNames('Data');
+  await until('focuses the grid', `doc.querySelector('[role=grid]').focus(); return doc.activeElement.getAttribute('role') === 'grid';`);
+  await pressKey('PageDown');
+  await until('PageDown shows the next page', status(`101–${orders.length} of`));
+  await pressKey('PageUp');
+  await until('PageUp goes back', status('1–100 of'));
+  await until('sorts by a column', `
+    if (doc.querySelector('[aria-sort=descending] .th-name')?.textContent === 'total_amount') return true;
+    doc.querySelector('.th-inner[title="Sort by total_amount"]').click(); return false;`);
+  const highest = orders.reduce((a, b) => (b.total_amount > a.total_amount ? b : a));
+  await until('shows the highest first', `return all('.data-table tbody tr')[0].cells[1].textContent.trim() === '${highest.id}';`);
+  await until('makes a column wider with the keyboard', `
+    const header = doc.querySelector('.th-inner[title="Sort by status"]');
+    const before = header.getBoundingClientRect().width;
+    header.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    return before > 0;`);
+  await until('has the new width', `return Boolean(doc.querySelector('.th-inner[title="Sort by status"]').parentElement.style.width);`);
+  await until('clears the sort', `all('button').find((b) => b.title === 'Clear sort').click(); return true;`);
+  await until('shows the first row again', `return all('.data-table tbody tr')[0].cells[1].textContent.trim() === '1';`);
+  await until('focuses the grid again', `doc.querySelector('[role=grid]').focus(); return true;`);
+  await pressKey('ArrowDown');
+  await until('arrow keys select a cell', `return doc.getElementById(doc.querySelector('[role=grid]').getAttribute('aria-activedescendant'))?.getAttribute('aria-selected') === 'true';`);
+  await pressKey('ArrowRight');
+  await until('the inspector shows the foreign key', `return doc.querySelector('.inspector')?.getAttribute('aria-label') === 'Cell Inspector: customer_id';`);
+  await checkNames('Cell Inspector');
+  await until('copies the row', press('Copy row JSON'));
+  await until('says it was copied', `document.body.textContent.includes('Copied')`, { inPage: true });
+  await pressKey('Enter');
+  await until('Enter follows the foreign key', `return ${heading('customers')} && ${rowCount} === 1;`);
+
+  await until('goes to customers', `
+    if (${heading('customers')} && ${rowCount} > 1) return true;
+    button('Clear all')?.click(); return false;`);
+  const customer = demo.prepare('SELECT * FROM customers WHERE id = 7').get();
+  await until('searches all columns', setValue('[aria-label="Search all columns"]', customer.email));
+  await until('shows the one match', `return ${rowCount} === 1 && doc.querySelector('.data-table tbody tr').cells[1].textContent.trim() === '7';`);
+  await until('clears the search', setValue('[aria-label="Search all columns"]', ''));
+  await until('shows all customers', `return ${rowCount} > 1;`);
+  await until('shows the filter bar', `
+    if (doc.querySelector('[aria-label="Filter operator"]')) return true;
+    button('Filter')?.click(); return false;`);
+  await until('picks an operator', setValue('[aria-label="Filter operator"]', 'equals', 'change'));
+  await until('types a filter value', setValue('[aria-label="Filter value"]', '9'));
+  await until('adds the filter', press('Add'));
+  await until('shows the filtered row', `return ${rowCount} === 1 && doc.querySelector('.data-table tbody tr').cells[1].textContent.trim() === '9';`);
+  await until('opens Schema & DDL', press('Schema & DDL'));
+  await until('shows the CREATE TABLE', `return doc.querySelector('.schema-view').textContent.includes('CREATE TABLE customers');`);
+  await checkNames('Schema & DDL');
+
+  // Exports of a table
+  await until('selects orders', selectTable('orders'));
+  await until('shows orders', `return ${heading('orders')} && ${rowCount} === 100;`);
+  const csv = await exportAs('CSV', 'orders.csv');
+  assert.equal(csv.trim().split('\n').length, orders.length + 1);
+  assert.deepEqual(JSON.parse(await exportAs('JSON', 'orders.json')), orders.map((row) => ({ ...row })));
+  const imported = new DatabaseSync(':memory:', { enableForeignKeyConstraints: false });
+  imported.exec(await exportAs('SQL', 'orders.sql'));
+  assert.deepEqual(imported.prepare('SELECT * FROM orders').all(), orders);
+  imported.close();
+  const markdown = await exportAs('Markdown', 'orders.md');
+  assert.equal(markdown.trim().split('\n').length, orders.length + 2);
+  console.log('✔ the exported files have the same rows as the database');
+
+  // SQL results, format and history
+  await until('types a query to format', typeSql('select id, full_name from customers order by id'));
+  await until('formats it', press('Format'));
+  await until('has new lines and upper case', `return /SELECT[\\s\\S]*\\nFROM/.test(doc.querySelector('.sql-textarea').value);`);
+  await until('runs it with the button', press('Run'));
+  await until('shows the result', `return doc.querySelector('[role=grid]')?.getAttribute('aria-label') === 'Query result' && ${rowCount} === 40;`);
+  await until('sorts the result', `
+    if (doc.querySelector('[aria-sort=descending] .th-name')?.textContent === 'id') return true;
+    doc.querySelector('.th-inner[title="Sort by id"]').click(); return false;`);
+  await until('shows the last customer first', `return doc.querySelector('.data-table tbody tr').cells[1].textContent.trim() === '40';`);
+  await until('focuses the result', `doc.querySelector('[role=grid]').focus(); return true;`);
+  await pressKey('ArrowDown');
+  await pressKey('End');
+  await until('the inspector shows the name', `return doc.querySelector('.inspector')?.getAttribute('aria-label') === 'Cell Inspector: full_name';`);
+  await until('filters the result', setValue('[aria-label="Filter results"]', customer.full_name));
+  await until('shows the filtered result', `return ${rowCount} === 1;`);
+  await pressKey('Escape');
+  const result = JSON.parse(await exportAs('JSON', 'query_result.json'));
+  assert.equal(result.length, 40);
+  await until('shows the history', `
+    if (doc.querySelector('.history-item')) return true;
+    all('button').find((b) => b.textContent.startsWith('History')).click(); return false;`);
+  await until('has the endless query in the history', `return all('.history-item').some((e) => e.textContent.includes('RECURSIVE'));`);
+  await checkNames('SQL');
+  await until('loads a query from the history', `
+    all('.history-item').find((e) => e.textContent.includes('SELECT 42')).click(); return doc.querySelector('.sql-textarea').value === 'SELECT 42;';`);
+  await until('hides the history', `all('button').find((b) => b.textContent.startsWith('History')).click(); return true;`);
+  await until('Tab leaves the editor after Escape', `
+    const press = (key) => doc.querySelector('.sql-textarea').dispatchEvent(
+      new doc.defaultView.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    press('Escape');
+    return press('Tab');`);
+  await until('blocks a statement that writes', typeSql('DELETE FROM customers;'));
+  await until('shows an error for it', `
+    if (doc.querySelector('[role=alert]')) return true;
+    button('Run')?.click(); return false;`);
+
+  // ER diagram
+  const card = (name) => `all('.er-card').find((e) => e.getAttribute('aria-label').startsWith('table ${name},'))`;
+  await until('shows the ER diagram', `
+    if (${card('orders')}) return true;
+    button('ER Diagram').click(); return false;`);
+  await sleep(300);
+  await checkNames('ER Diagram');
+  const place = await until('reads the place of a table', `return ${card('orders')}.getAttribute('transform');`);
+  await until('drags the table', `
+    const win = doc.defaultView;
+    const mouse = (target, type, x, y) => target.dispatchEvent(new win.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
+    mouse(${card('orders')}, 'mousedown', 200, 200);
+    mouse(win, 'mousemove', 260, 240);
+    mouse(win, 'mouseup', 260, 240);
+    return true;`);
+  const dragged = await until('the table moved', `
+    const now = ${card('orders')}.getAttribute('transform'); return now !== '${place}' && now;`);
+  await until('focuses the table', `${card('orders')}.focus(); return true;`);
+  await pressKey('ArrowRight');
+  const moved = await until('an arrow key moves the table', `
+    const now = ${card('orders')}.getAttribute('transform'); return now !== '${dragged}' && now;`);
+  await until('shows the views', press('Show views'));
+  await until('has a card for the view', `return all('.er-card').some((e) => e.getAttribute('aria-label').startsWith('view order_summary'));`);
+  await until('exports the diagram', press('SVG'));
+  await acceptSaveDialog('_er.svg');
+  await until('says it was exported', `document.body.textContent.includes('Exported to demo')`, { inPage: true });
+  const svg = fs.readFileSync(path.join(path.dirname(dbFile), 'demo_er.svg'), 'utf8');
+  assert.ok(svg.startsWith('<svg') && svg.includes('order_items') && !svg.includes('var(--'), 'the SVG is complete');
+  await until('closes the editor', `(() => {
+    if (!document.querySelector('.tabs-container .tab')) return true;
+    document.querySelector('.tabs-container .tab .tab-actions .action-label')?.click(); return false;
+  })()`, { inPage: true });
+  cli('--reuse-window', dbFile);
+  await until('opens the same file again', selectTable('orders'));
+  await until('the ER diagram has the saved layout', `
+    if (!doc.querySelector('.er-card')) { button('ER Diagram')?.click(); return false; }
+    return ${card('orders')}.getAttribute('transform') === '${moved}' && Boolean(button('Hide views'));`);
+  await until('focuses the table again', `${card('orders')}.focus(); return true;`);
+  await pressKey('Enter');
+  await until('Enter opens the table', `return ${heading('orders')};`);
+
+  // Stats and charts
+  await until('shows the stats', `
+    if (all('.stat-card').length === 6) return true;
+    button('Stats & Charts').click(); return false;`);
+  await checkNames('Stats & Charts');
+  await until('opens the chart builder', press('Quick Chart Builder'));
+  await until('picks a column', setValue('[aria-label="X column"]', 'status', 'change'));
+  const statuses = demo.prepare('SELECT count(*) AS n FROM orders GROUP BY status ORDER BY n DESC').all();
+  await until('the chart has the right counts', `
+    const label = doc.querySelector('.chart-builder svg[role=img]')?.getAttribute('aria-label') ?? '';
+    return label.split(', ').map((p) => p.split(': ')[1]).join() === '${statuses.map((s) => s.n).join()}';`);
+  await checkNames('Quick Chart Builder');
+  demo.close();
+
+  if (screenshots) await savePictures();
+
   // Another program writes, and keeps the file open, so the change is only in the -wal file
   writer = new DatabaseSync(dbFile);
   writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
@@ -277,9 +574,7 @@ try {
     return doc.body.textContent.includes('It reloads when you close') && !doc.body.textContent.includes('second change');`);
   await pressKey('Escape');
   await until('reloads when the inspector closes', `return doc.body.textContent.includes('second change');`);
-  const settings = path.join(tmp, 'user', 'User', 'settings.json');
-  fs.mkdirSync(path.dirname(settings), { recursive: true });
-  fs.writeFileSync(settings, JSON.stringify({ 'workbench.colorTheme': 'Default Light Modern' }));
+  writeSettings('Default Light Modern');
   await showView('SQL', `doc.querySelector('.sql-textarea')`);
   await showView('Data', `all('.data-table tbody tr').length > 0`);
   await showView('ER Diagram', `doc.querySelector('.er-view svg g[data-viewport]')`);

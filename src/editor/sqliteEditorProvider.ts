@@ -9,6 +9,7 @@ import { EXPORT_FORMATS } from '../db/exportFormats';
 import { safeFileName } from '../db/sqlUtils';
 import type {
   ColumnStats,
+  ErLayout,
   ExportFormat,
   ExportRequest,
   QueryHistoryEntry,
@@ -58,17 +59,17 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
     };
   }
 
-  private historyKey(uri: vscode.Uri): string {
-    return `sqliteViewer.history.${uri.toString()}`;
+  private stateKey(kind: 'history' | 'erLayout', uri: vscode.Uri): string {
+    return `sqliteViewer.${kind}.${uri.toString()}`;
   }
 
   private getQueryHistory(uri: vscode.Uri): QueryHistoryEntry[] {
-    return this.context.workspaceState.get<QueryHistoryEntry[]>(this.historyKey(uri), []);
+    return this.context.workspaceState.get<QueryHistoryEntry[]>(this.stateKey('history', uri), []);
   }
 
   private async saveQueryHistory(uri: vscode.Uri, history: QueryHistoryEntry[]): Promise<void> {
     const trimmed = history.slice(0, MAX_HISTORY_ITEMS);
-    await this.context.workspaceState.update(this.historyKey(uri), trimmed);
+    await this.context.workspaceState.update(this.stateKey('history', uri), trimmed);
   }
 
   private async confirmFileSize(document: SqliteDocument): Promise<void> {
@@ -175,7 +176,9 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
           type: 'init',
           schema,
           config: this.getConfig(),
-          queryHistory: this.getQueryHistory(document.uri)
+          queryHistory: this.getQueryHistory(document.uri),
+          erLayout:
+            this.context.workspaceState.get<ErLayout>(this.stateKey('erLayout', document.uri)) ?? null
         });
       } catch (err) {
         if (run !== loadRun) return;
@@ -268,6 +271,10 @@ export class SqliteEditorProvider implements vscode.CustomReadonlyEditorProvider
 
           case 'saveQueryHistory':
             return this.saveQueryHistory(document.uri, msg.history);
+
+          case 'saveErLayout':
+            await this.context.workspaceState.update(this.stateKey('erLayout', document.uri), msg.layout);
+            return;
 
           case 'copyText':
             await vscode.env.clipboard.writeText(msg.text);

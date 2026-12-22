@@ -19,9 +19,9 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 ## Change workflow
 
 1. Add a test for each bug fix. Pure logic goes in `src/db/`, so it can be tested without a UI.
-2. For a new UI feature, add a step to `scripts/smokeTest.mjs`.
+2. For a new UI feature, add a step to `scripts/smokeTest.mjs`. For a new view, also call `checkNames`, which finds controls without a name for screen readers.
 3. Write user-facing changes under `## Unreleased` in `CHANGELOG.md`, in simple English.
-4. Update `README.md` for new features, shortcuts, or settings. Take new screenshots if the UI in them changed.
+4. Update `README.md` for new features, shortcuts, or settings. If the UI in the pictures changed: `SMOKE_SCREENSHOTS=/tmp/shots npm run test:smoke`, look at them, and copy the ones without `light-` to `media/screenshots/`.
 5. Push, and wait for CI to be green on Linux, Windows and macOS.
 
 ## Ask the owner first
@@ -41,6 +41,7 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 - **After a reload, a row number can be another row.** Never repeat a cell request on the new file.
 - **SQLite runs in a worker** (`src/db/dbWorker.ts`). Never call `SqliteService` from the extension host, it blocks VS Code.
 - **Foreign keys** can have no target column, other casing, many columns, or a missing parent. Use `src/db/foreignKeys.ts`, not raw PRAGMA data.
+- **React state is one render late in window events.** A drag can end before the next render, so read its last value from a ref.
 - **VS Code also gets webview keys.** Call `stopPropagation()` for a shortcut that VS Code uses too, such as `Cmd+Shift+C`.
 - **SQL text from values:** use bound parameters, or `buildSelectSql` when the user must see the SQL.
 - **`.vscodeignore`:** `!` rules win over all others, so they can add files back.

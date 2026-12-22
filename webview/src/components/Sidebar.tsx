@@ -57,7 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
   const meta = schema.metadata;
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="Schema">
       <div className="sidebar-search">
         <div className="search-input-wrap">
           <IconSearch />
@@ -65,6 +65,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
             type="text"
             className="input"
             placeholder="Filter schema objects..."
+            aria-label="Filter schema objects"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -76,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
         <button
           type="button"
           className="sidebar-section-header"
+          aria-expanded={openSections.tables}
           onClick={() => toggle('tables')}
         >
           <span className="sidebar-section-label">
@@ -91,6 +93,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
                 key={t.name}
                 type="button"
                 className={`sidebar-item ${selectedObject === t.name ? 'active' : ''}`}
+                aria-current={selectedObject === t.name ? 'true' : undefined}
                 onClick={() => onSelectObject(t.name)}
                 title={`${t.name} (${t.columns.length} cols${t.foreignKeys.length ? `, ${t.foreignKeys.length} FKs` : ''})`}
               >
@@ -115,7 +118,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
             <button
               type="button"
               className="sidebar-section-header"
-              onClick={() => toggle('views')}
+              aria-expanded={openSections.views}
+          onClick={() => toggle('views')}
               style={{ marginTop: 6 }}
             >
               <span className="sidebar-section-label">
@@ -130,6 +134,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
                   key={v.name}
                   type="button"
                   className={`sidebar-item ${selectedObject === v.name ? 'active' : ''}`}
+                aria-current={selectedObject === v.name ? 'true' : undefined}
                   onClick={() => onSelectObject(v.name)}
                   title={`View: ${v.name} (${v.columns.length} cols)`}
                 >
@@ -149,7 +154,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
             <button
               type="button"
               className="sidebar-section-header"
-              onClick={() => toggle('indexes')}
+              aria-expanded={openSections.indexes}
+          onClick={() => toggle('indexes')}
               style={{ marginTop: 6 }}
             >
               <span className="sidebar-section-label">
@@ -183,7 +189,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ schema, selectedObject, onSele
             <button
               type="button"
               className="sidebar-section-header"
-              onClick={() => toggle('triggers')}
+              aria-expanded={openSections.triggers}
+          onClick={() => toggle('triggers')}
               style={{ marginTop: 6 }}
             >
               <span className="sidebar-section-label">

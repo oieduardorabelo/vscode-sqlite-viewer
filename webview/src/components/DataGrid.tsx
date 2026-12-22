@@ -18,11 +18,13 @@ import { isBigIntCell, isBlobCell, isTruncatedTextCell } from '@shared/db/types'
 import {
   cellToPlainString,
   formatBytes,
+  formatCount,
   formatNumber,
   isNumericCell,
   looksLikeJson,
   shortType
 } from '../utils/format';
+import { moveInGrid } from '../utils/gridKeys';
 import { copyCell, copyRow, type GridRow } from '../utils/copyRow';
 import { host } from '../vscode';
 import { ExportMenu } from './ExportMenu';
@@ -76,12 +78,10 @@ interface RowsQuery {
   filters: FilterRule[];
 }
 
-const ARROW_DELTAS: Record<string, [row: number, col: number]> = {
-  ArrowUp: [-1, 0],
-  ArrowDown: [1, 0],
-  ArrowLeft: [0, -1],
-  ArrowRight: [0, 1]
-};
+const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const;
+const cellId = (row: number, col: number) => `cell-${row}-${col}`;
+const RESIZE_KEYS: Record<string, number> = { ArrowLeft: -20, ArrowRight: 20 };
+const PAGE_KEYS: Record<string, number> = { PageUp: -1, PageDown: 1 };
 
 const PAGE_SIZES = [25, 50, 100, 250, 500];
 
@@ -198,14 +198,15 @@ export const DataGrid: React.FC<DataGridProps> = ({
     };
   }, [tableInfo.name, page, pageSize, sort, search, filters, reloadToken, refreshTick]);
 
+  const resizeColumn = (col: string, width: number) =>
+    setColWidths((prev) => ({ ...prev, [col]: Math.max(70, Math.min(640, width)) }));
+
   // Column drag resizing
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!resizeRef.current) return;
       const delta = e.clientX - resizeRef.current.startX;
-      const width = Math.max(70, Math.min(640, resizeRef.current.startW + delta));
-      const col = resizeRef.current.col;
-      setColWidths((prev) => ({ ...prev, [col]: width }));
+      resizeColumn(resizeRef.current.col, resizeRef.current.startW + delta);
     };
     const onUp = () => {
       resizeRef.current = null;
@@ -287,8 +288,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
       row
     });
     requestAnimationFrame(() => {
-      gridScrollRef.current
-        ?.querySelector(`[data-cell="${rowIndex}:${colIndex}"]`)
+      document
+        .getElementById(cellId(rowIndex, colIndex))
         ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   };
@@ -308,20 +309,28 @@ export const DataGrid: React.FC<DataGridProps> = ({
       return;
     }
 
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const delta = ARROW_DELTAS[e.key];
-    if (!delta) return;
-
-    e.preventDefault();
-    if (!activeCell) {
-      selectCell(0, 0);
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' && activeCell) {
+      const row = getGridRow(current, activeCell.rowIndex);
+      const column = row.columns[activeCell.colIndex];
+      const jump = getForeignKeyJump(tableInfo.foreignKeys, row.columns, row.values, column);
+      if (jump) onJumpToForeignKey(jump, row).catch(showError);
       return;
     }
-    const clamp = (n: number, max: number) => Math.max(0, Math.min(max, n));
-    selectCell(
-      clamp(activeCell.rowIndex + delta[0], data.rows.length - 1),
-      clamp(activeCell.colIndex + delta[1], data.columns.length - 1)
+    const pageStep = PAGE_KEYS[e.key];
+    if (pageStep) {
+      e.preventDefault();
+      setPage((p) => Math.max(1, Math.min(totalPages, p + pageStep)));
+      return;
+    }
+    const next = moveInGrid(
+      e,
+      activeCell && { row: activeCell.rowIndex, col: activeCell.colIndex },
+      { rows: data.rows.length, cols: data.columns.length }
     );
+    if (!next) return;
+    e.preventDefault();
+    selectCell(next.row, next.col);
   };
 
   const commitPageInput = () => {
@@ -345,9 +354,9 @@ export const DataGrid: React.FC<DataGridProps> = ({
         {data && (
           <span className="meta-text">
             {data.filteredRows !== data.totalRows
-              ? `${formatNumber(data.filteredRows)} / ${formatNumber(data.totalRows)} rows`
-              : `${formatNumber(data.totalRows)} rows`}{' '}
-            · {tableInfo.columns.length} cols · {data.executionMs} ms
+              ? `${formatNumber(data.filteredRows)} / ${formatCount(data.totalRows, 'row')}`
+              : formatCount(data.totalRows, 'row')}{' '}
+            · {formatCount(tableInfo.columns.length, 'col')} · {data.executionMs} ms
           </span>
         )}
       </div>
@@ -356,6 +365,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
         <button
           type="button"
           className={`subtab ${subTab === 'rows' ? 'active' : ''}`}
+          aria-pressed={subTab === 'rows'}
           onClick={() => setSubTab('rows')}
         >
           Browse Data
@@ -363,6 +373,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
         <button
           type="button"
           className={`subtab ${subTab === 'schema' ? 'active' : ''}`}
+          aria-pressed={subTab === 'schema'}
           onClick={() => setSubTab('schema')}
         >
           Schema &amp; DDL
@@ -379,6 +390,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                   type="text"
                   className="input"
                   placeholder="Quick search all columns..."
+                  aria-label="Search all columns"
                   value={searchDraft}
                   onChange={(e) => setSearchDraft(e.target.value)}
                 />
@@ -386,6 +398,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
               <button
                 type="button"
                 className={`btn ${showFilterBar || filters.length > 0 ? 'btn-primary' : ''}`}
+                aria-expanded={showFilterBar}
                 onClick={() => setShowFilterBar((v) => !v)}
               >
                 <IconFilter />
@@ -439,6 +452,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 <div className="filter-row">
                   <select
                     className="select"
+                    aria-label="Filter column"
                     value={newFilterCol}
                     onChange={(e) => setNewFilterCol(e.target.value)}
                   >
@@ -450,6 +464,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                   </select>
                   <select
                     className="select"
+                    aria-label="Filter operator"
                     value={newFilterOp}
                     onChange={(e) => setNewFilterOp(e.target.value as FilterOperator)}
                   >
@@ -465,6 +480,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                       className="input"
                       style={{ width: 180 }}
                       placeholder="Value..."
+                      aria-label="Filter value"
                       value={newFilterVal}
                       onChange={(e) => setNewFilterVal(e.target.value)}
                       onKeyDown={(e) => {
@@ -502,7 +518,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                             “{f.value}”
                           </span>
                         )}
-                        <button type="button" onClick={() => removeFilter(f.id)} aria-label="Remove filter">
+                        <button type="button" onClick={() => removeFilter(f.id)} aria-label={`Remove filter on ${f.column}`}>
                           <IconX size={11} />
                         </button>
                       </span>
@@ -513,12 +529,24 @@ export const DataGrid: React.FC<DataGridProps> = ({
             </div>
           )}
 
-          {error && <div className="banner banner-error">{error}</div>}
+          {error && (
+            <div className="banner banner-error" role="alert">
+              {error}
+            </div>
+          )}
 
           <div
             className="grid-scroll"
             ref={gridScrollRef}
             tabIndex={0}
+            role="grid"
+            aria-label={`Rows of ${tableInfo.name}`}
+            aria-readonly="true"
+            aria-rowcount={data ? data.filteredRows + 1 : undefined}
+            aria-colcount={data?.columns.length}
+            aria-activedescendant={
+              activeCell ? cellId(activeCell.rowIndex, activeCell.colIndex) : undefined
+            }
             onKeyDown={handleGridKeyDown}
           >
             {loading && !data ? (
@@ -536,10 +564,10 @@ export const DataGrid: React.FC<DataGridProps> = ({
                 </p>
               </div>
             ) : data ? (
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th className="row-num">#</th>
+              <table className="data-table" role="presentation">
+                <thead role="rowgroup">
+                  <tr role="row" aria-rowindex={1}>
+                    <th className="row-num" role="presentation">#</th>
                     {data.columns.map((col, idx) => {
                       const meta = columnMetaMap.get(col);
                       const isSorted = sort?.column === col;
@@ -547,9 +575,23 @@ export const DataGrid: React.FC<DataGridProps> = ({
                       return (
                         <th
                           key={col}
+                          role="columnheader"
+                          aria-sort={isSorted ? ARIA_SORT[sort.direction] : 'none'}
                           style={width ? { width, minWidth: width, maxWidth: width } : undefined}
                         >
-                          <div className="th-inner" onClick={() => cycleSort(col)}>
+                          <button
+                            type="button"
+                            className="th-inner"
+                            title={`Sort by ${col}`}
+                            onClick={() => cycleSort(col)}
+                            onKeyDown={(e) => {
+                              const step = e.shiftKey ? RESIZE_KEYS[e.key] : undefined;
+                              if (!step) return;
+                              e.preventDefault();
+                              const th = e.currentTarget.parentElement as HTMLElement;
+                              resizeColumn(col, (width ?? th.getBoundingClientRect().width) + step);
+                            }}
+                          >
                             <div className="th-title">
                               <span className="th-name">{col}</span>
                               {meta && meta.pk > 0 && <span className="pill pill-pk">PK</span>}
@@ -562,7 +604,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
                               {isSorted &&
                                 (sort.direction === 'asc' ? <IconSortUp /> : <IconSortDown />)}
                             </div>
-                          </div>
+                          </button>
                           <div
                             className="col-resizer"
                             onMouseDown={(e) => {
@@ -580,12 +622,12 @@ export const DataGrid: React.FC<DataGridProps> = ({
                     })}
                   </tr>
                 </thead>
-                <tbody>
+                <tbody role="rowgroup">
                   {data.rows.map((row, rIdx) => {
                     const rowOffset = (data.page - 1) * data.pageSize + rIdx;
                     return (
-                      <tr key={rowOffset}>
-                        <td className="row-num">{rowOffset + 1}</td>
+                      <tr key={rowOffset} role="row" aria-rowindex={rowOffset + 2}>
+                        <td className="row-num" role="presentation">{rowOffset + 1}</td>
                         {row.map((cell, cIdx) => {
                           const col = data.columns[cIdx];
                           const isSelected =
@@ -595,7 +637,10 @@ export const DataGrid: React.FC<DataGridProps> = ({
                           return (
                             <td
                               key={cIdx}
-                              data-cell={`${rIdx}:${cIdx}`}
+                              id={cellId(rIdx, cIdx)}
+                              role="gridcell"
+                              aria-colindex={cIdx + 1}
+                              aria-selected={isSelected}
                               className={`${isNumericCell(cell) ? 'cell-num' : ''} ${
                                 isSelected ? 'cell-selected' : ''
                               }`}
@@ -611,6 +656,8 @@ export const DataGrid: React.FC<DataGridProps> = ({
                                   <button
                                     type="button"
                                     className="fk-jump-btn"
+                                    // Enter on the cell does the same, without a Tab stop for each row
+                                    tabIndex={-1}
                                     title={`Jump to ${describeForeignKeyJump(jump)}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -637,7 +684,7 @@ export const DataGrid: React.FC<DataGridProps> = ({
 
           <div className="pagination">
             <div className="pagination-group">
-              <span className="meta-text">
+              <span className="meta-text" role="status">
                 {data && data.filteredRows > 0
                   ? `Showing ${(data.page - 1) * data.pageSize + 1}–${Math.min(
                       data.page * data.pageSize,

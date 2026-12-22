@@ -16,6 +16,10 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 
 ![SQL editor](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/sql-editor.png)
 
+### Query plan
+
+![Query plan](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/query-plan.png)
+
 ### ER diagram
 
 ![ER diagram](https://raw.githubusercontent.com/oieduardorabelo/vscode-sqlite-viewer/main/media/screenshots/er-diagram.png)
@@ -32,13 +36,13 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 - **Rich Data Grid**: Server-side pagination, sorting, quick search, parameterized per-column filters, resizable columns, and type/PK/FK/NULL/BLOB/JSON badges.
 - **Foreign-Key Row Jump**: Click the **`→`** jump button on any non-null foreign-key cell (or inside the Cell Inspector) to open the referenced table filtered to that row. Composite keys and `REFERENCES parent` without a column work too.
 - **Open in SQL**: Send the current table view (search, filters, sort) to the SQL editor, or use **Query this value** in the Cell Inspector.
-- **Keyboard Navigation**: Click a cell in the grid and use Arrow keys to move, `Cmd/Ctrl+C` to copy the active cell, `Cmd/Ctrl+Shift+C` to copy the entire row as JSON, and `Esc` to close the inspector.
+- **Keyboard and Screen Readers**: Everything works without a mouse, see [Keyboard Shortcuts](#keyboard-shortcuts). Grids, charts, and diagram tables have names for screen readers, and the focus is always visible.
 - **Cell Inspector**: Side drawer for inspecting NULLs, numbers (with Unix epoch timestamp hint & hex), long text, pretty/raw JSON, URLs, BLOB hex + ASCII dumps, inline image previews, and one-click **Copy Row (JSON / Markdown)**.
 - **SQL Autocomplete**: Tables, views, columns, functions, and keywords while you type. It knows aliases, subqueries, and `WITH`, and quotes names such as `"order items"` for you.
 - **SQL Query Editor**: Run read-only queries (`Cmd/Ctrl+Enter`), basic SQL formatting (`Cmd/Ctrl+Shift+F`), schema snippets, execution timing, persistent per-file history, sortable/filterable results.
 - **Query Plan**: Press **Explain** to see how SQLite runs a query. Full table scans and temporary indexes are marked.
-- **Export**: Tables, filtered views, and query results as CSV, JSON, SQL `INSERT`, or Markdown. The SQL file has the table, its rows, and its indexes (no triggers), so you can import it with `sqlite3 new.db < file.sql`.
-- **Interactive ER Diagram**: Auto-laid-out SVG schema graph with FK edges, draggable table cards, pan/zoom/fit, hover highlighting, compact/full toggle, views toggle, double-click jump-to-table, and SVG export.
+- **Export**: Tables, filtered views, and query results as CSV, JSON, SQL `INSERT`, or Markdown. The SQL file has the table, its rows, and its indexes (no triggers, and no hidden `rowid` values), so you can import it with `sqlite3 new.db < file.sql`.
+- **Interactive ER Diagram**: Auto-laid-out SVG schema graph with FK edges, draggable table cards (your layout is saved per file), pan/zoom/fit, hover highlighting, compact/full toggle, views toggle, double-click jump-to-table, and SVG export.
 - **Summary Stats & Charts**: Per-column cardinality, null %, min/max/avg/median/sum, numeric histograms, categorical top-value bars, and a **Quick Chart Builder** (Bar / Line / Histogram) for tables or your latest SQL query result.
 
 ## Supported Extensions
@@ -68,7 +72,11 @@ To build it yourself, see [Development](#development).
 
 | Context | Shortcut | Action |
 |---|---|---|
-| Data Grid | `↑` `↓` `←` `→` | Move selected cell & update inspector |
+| Data Grid / Results | `↑` `↓` `←` `→` | Move selected cell & update inspector |
+| Data Grid / Results | `Home` / `End`, with `Cmd/Ctrl` | First or last column, first or last cell of the page |
+| Data Grid | `Page Up` / `Page Down` | Previous or next page |
+| Column header | `Enter`, `Shift + ←` / `→` | Sort, change the width |
+| Data Grid | `Enter` | Follow the foreign key of the selected cell |
 | Data Grid | `Cmd/Ctrl + C` | Copy active cell value |
 | Data Grid | `Cmd/Ctrl + Shift + C` | Copy entire row as JSON |
 | Data Grid / SQL | `Esc` | Close Cell Inspector |
@@ -77,6 +85,10 @@ To build it yourself, see [Development](#development).
 | SQL Editor | `Ctrl + Space` | Show suggestions |
 | Suggestions | `↑` `↓`, `Enter` or `Tab`, `Esc` | Move, accept, close |
 | SQL Editor | `Tab` | Insert 2 spaces |
+| SQL Editor | `Esc`, then `Tab` | Go to the next control |
+| ER Diagram | `Tab`, then `↑` `↓` `←` `→` | Go to a table, and move it |
+| ER Diagram | `Enter` | Browse the data of the table |
+| Export menu | `↑` `↓`, `Enter`, `Esc` | Move, export, close |
 
 ### Configuration Settings
 

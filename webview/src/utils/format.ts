@@ -14,7 +14,14 @@ export const AUTO_RERUN_MAX_MS = 1000;
 
 export function formatNumber(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-  return n.toLocaleString(undefined, { maximumFractionDigits: 4 });
+  // 0.00001 is not 0
+  const isSmall = n !== 0 && Math.abs(n) < 0.1;
+  return n.toLocaleString(undefined, isSmall ? { maximumSignificantDigits: 4 } : { maximumFractionDigits: 4 });
+}
+
+/** "1 row", "2 rows" */
+export function formatCount(n: number, noun: string): string {
+  return `${formatNumber(n)} ${noun}${n === 1 ? '' : 's'}`;
 }
 
 export function looksLikeJson(value: string): boolean {

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { completeSql, type Completion, type CompletionKind } from '@shared/db/sqlComplete';
 import type { SchemaSnapshot } from '@shared/db/types';
 import { formatSqlBasic } from '../utils/format';
@@ -35,6 +35,7 @@ export const SqlInput: React.FC<SqlInputProps> = ({ schema, sql, onSqlChange, on
   const lineNumsRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const escapedRef = useRef(false);
   const lineCount = useMemo(() => sql.split('\n').length, [sql]);
 
   const suggest = (box: HTMLTextAreaElement, asked = false) => {
@@ -55,6 +56,13 @@ export const SqlInput: React.FC<SqlInputProps> = ({ schema, sql, onSqlChange, on
     document.execCommand('insertText', false, items[index].insert);
     setPopup(null);
   };
+
+  // A new size moves the text, so place the list again
+  useEffect(() => {
+    const place = () => setPopup((p) => p && { ...p });
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, []);
 
   // Put the list under the word that is typed
   useLayoutEffect(() => {
@@ -88,6 +96,9 @@ export const SqlInput: React.FC<SqlInputProps> = ({ schema, sql, onSqlChange, on
     // Keys belong to the input method, for example for Japanese
     if (e.nativeEvent.isComposing) return;
     const isCommand = e.metaKey || e.ctrlKey;
+    // Tab writes spaces, so keyboard users need another way out
+    const leavesOnTab = escapedRef.current;
+    if (e.key !== 'Shift') escapedRef.current = e.key === 'Escape';
     if (popup && !isCommand && !e.altKey) {
       const { length } = popup.completion.items;
       const move = (step: number) =>
@@ -118,7 +129,7 @@ export const SqlInput: React.FC<SqlInputProps> = ({ schema, sql, onSqlChange, on
       e.preventDefault();
       setPopup(null);
       onSqlChange(formatSqlBasic(sql));
-    } else if (e.key === 'Tab' && !e.shiftKey) {
+    } else if (e.key === 'Tab' && !e.shiftKey && !leavesOnTab) {
       e.preventDefault();
       document.execCommand('insertText', false, '  ');
     }

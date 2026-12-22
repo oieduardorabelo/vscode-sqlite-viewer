@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ForeignKeyJump } from '@shared/db/foreignKeys';
 import type {
+  ErLayout,
   QueryHistoryEntry,
   QueryResponse,
   SchemaSnapshot,
@@ -23,17 +24,20 @@ import { BusyCancel } from './components/BusyCancel';
 import { QueryEditor } from './components/QueryEditor';
 import { Sidebar } from './components/Sidebar';
 import { StatsPanel } from './components/StatsPanel';
-import { formatBytes } from './utils/format';
+import { formatBytes, formatCount } from './utils/format';
 import { loadJump, type GridRow } from './utils/copyRow';
 import { host } from './vscode';
 
 type ActiveView = 'data' | 'sql' | 'er' | 'stats';
 
+const DEFAULT_ER_LAYOUT: ErLayout = { positions: {}, compact: false, showViews: false };
+
 export const App: React.FC = () => {
   const [schema, setSchema] = useState<SchemaSnapshot | null>(null);
   const [config, setConfig] = useState<ViewerConfig>({
     defaultPageSize: 100,
-    maxQueryRows: 5000, autoReload: true
+    maxQueryRows: 5000,
+    autoReload: true
   });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fileChanged, setFileChanged] = useState(false);
@@ -48,6 +52,7 @@ export const App: React.FC = () => {
   // "edited" means the user wrote it, so replacing it must keep a copy
   const [sqlDoc, setSqlDoc] = useState({ text: '', edited: false });
   const [replacedSql, setReplacedSql] = useState<string | null>(null);
+  const [erLayoutState, setErLayoutState] = useState<ErLayout | null>(null);
   const [history, setHistory] = useState<QueryHistoryEntry[]>([]);
   const [lastQueryResult, setLastQueryResult] = useState<QueryResponse | null>(null);
 
@@ -57,6 +62,8 @@ export const App: React.FC = () => {
         setSchema(msg.schema);
         setConfig(msg.config);
         setHistory(msg.queryHistory);
+        // A reload must not take back a move that is not saved yet
+        setErLayoutState((prev) => prev ?? msg.erLayout);
         setLoadError(null);
         setFileChanged(false);
         setReloadToken((t) => t + 1);
@@ -166,6 +173,12 @@ export const App: React.FC = () => {
     }
   }, [fileChanged, canAutoReload]);
 
+  const erLayout = erLayoutState ?? DEFAULT_ER_LAYOUT;
+  const setErLayout = (layout: ErLayout) => {
+    setErLayoutState(layout);
+    host.saveErLayout(layout);
+  };
+
   const handleHistoryChange = (next: QueryHistoryEntry[]) => {
     setHistory(next);
     host.saveQueryHistory(next);
@@ -234,6 +247,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-tab ${activeView === 'data' ? 'active' : ''}`}
+            aria-current={activeView === 'data' ? 'page' : undefined}
             onClick={() => setActiveView('data')}
           >
             <IconTable />
@@ -242,6 +256,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-tab ${activeView === 'sql' ? 'active' : ''}`}
+            aria-current={activeView === 'sql' ? 'page' : undefined}
             onClick={() => setActiveView('sql')}
           >
             <IconCode />
@@ -250,6 +265,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-tab ${activeView === 'er' ? 'active' : ''}`}
+            aria-current={activeView === 'er' ? 'page' : undefined}
             onClick={() => {
               setInspectedCell(null);
               setActiveView('er');
@@ -261,6 +277,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`nav-tab ${activeView === 'stats' ? 'active' : ''}`}
+            aria-current={activeView === 'stats' ? 'page' : undefined}
             onClick={() => {
               setInspectedCell(null);
               setActiveView('stats');
@@ -274,7 +291,8 @@ export const App: React.FC = () => {
         <div className="topbar-right">
           <BusyCancel />
           <span className="meta-text">
-            {meta.tableCount} tables{meta.viewCount > 0 ? ` · ${meta.viewCount} views` : ''}
+            {formatCount(meta.tableCount, 'table')}
+            {meta.viewCount > 0 ? ` · ${formatCount(meta.viewCount, 'view')}` : ''}
           </span>
           <button
             type="button"
@@ -384,6 +402,8 @@ export const App: React.FC = () => {
 
             {activeView === 'er' && (
               <ErDiagram
+                layout={erLayout}
+                onLayoutChange={setErLayout}
                 schema={schema}
                 selectedObject={selectedObject}
                 onJumpToTable={handleSelectObject}

@@ -90,13 +90,16 @@ Status: `todo`, `doing`, `done` (published and seen live).
 | 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | done |
 | 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | done |
 | 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | doing |
-| 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | todo |
+| 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | ready, the owner publishes |
 
 Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 
 ### Needs the owner
 
-- Nothing yet.
+- **Publish 1.0.0:** GitHub **Actions → Publish**, branch `main`, bump `major`. The notes are ready in `CHANGELOG.md`.
+- **Real use:** open some of your own databases, best one that an app writes to at the same time. All tests use the demo file or made-up data.
+- **Real screen reader:** names, roles and keys are tested, but nobody listened to it with VoiceOver or NVDA yet.
+- **Open VSX** (Cursor, VSCodium): needs your account and token. Not in this plan.
 
 ### Measurements and decisions
 
@@ -125,3 +128,10 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 - The tests import the exported SQL with real SQLite (`node:sqlite`), and compare value, type and bytes of every cell. sql.js gives integers as `bigint` and reals as `number`, so `10` and `10.0` stay different.
 - A SQL export has the `CREATE TABLE`, the rows, and the indexes. Not included: triggers, and hidden `rowid` values (this matters for FTS tables, where other tables point to the `rowid`).
 - The plan marks a full scan of a normal table, and a temporary index. For virtual tables SQLite does not say it, so the plan does not either.
+
+**1.0.0**
+
+- The ER layout is in the workspace state of VS Code, one per file. New tables go below the saved ones, and removed tables are ignored.
+- Charts use the first 1,000 rows of a table and say so. Integers over 2^53 are rounded in charts, because a chart can not show the difference.
+- The smoke test covers each feature in VS Code stable on 3 systems, and in 1.85 on Linux. It compares exported files with the database, and it fails when a control has no accessible name.
+- The README pictures come from the smoke test, so they always show the real extension.

@@ -269,3 +269,11 @@ export interface ViewerConfig {
   maxQueryRows: number;
   autoReload: boolean;
 }
+
+/** How the user arranged the ER diagram of one file. */
+export interface ErLayout {
+  /** Only set after the user moves a table. Else the automatic layout is used. */
+  positions: Record<string, { x: number; y: number }>;
+  compact: boolean;
+  showViews: boolean;
+}

@@ -7,7 +7,8 @@ import type {
   SchemaSnapshot,
   TableStatsResponse
 } from '@shared/db/types';
-import { AUTO_RERUN_MAX_MS, cellToNumber, cellToPlainString, formatNumber, formatNumericCell } from '../utils/format';
+import { AUTO_RERUN_MAX_MS, cellToNumber, cellToPlainString, formatCount, formatNumber, formatNumericCell } from '../utils/format';
+import { buildChartSeries, chartRange, type Aggregate, type ChartSeries, type ChartType } from '../utils/chartSeries';
 import { host } from '../vscode';
 import { IconRefresh } from './Icons';
 
@@ -18,8 +19,28 @@ interface StatsPanelProps {
   reloadToken: number;
 }
 
-type ChartType = 'bar' | 'line' | 'histogram';
-type AggFn = 'count' | 'sum' | 'avg' | 'min' | 'max';
+interface ChartData {
+  columns: string[];
+  rows: CellValue[][];
+  /** null when the query has more rows than its limit. */
+  totalRows: number | null;
+}
+
+function describeSample({ rows, totalRows }: ChartData, series: ChartSeries): string {
+  const { points, totalPoints, skippedRows } = series;
+  const count = formatNumber(rows.length);
+  const used =
+    totalRows === rows.length
+      ? formatCount(rows.length, 'row')
+      : `First ${count} of ${totalRows === null ? 'more' : formatNumber(totalRows)} rows`;
+  return [
+    used,
+    points.length < totalPoints && `${points.length} of ${formatNumber(totalPoints)} groups`,
+    skippedRows > 0 && `without ${formatCount(skippedRows, 'row')} with BLOBs or long text`
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 export const StatsPanel: React.FC<StatsPanelProps> = ({
   schema,
@@ -82,6 +103,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
           <button
             type="button"
             className={`btn ${mode === 'profile' ? 'btn-primary' : ''}`}
+            aria-pressed={mode === 'profile'}
             onClick={() => setMode('profile')}
           >
             Column Profile
@@ -89,6 +111,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
           <button
             type="button"
             className={`btn ${mode === 'builder' ? 'btn-primary' : ''}`}
+            aria-pressed={mode === 'builder'}
             onClick={() => setMode('builder')}
           >
             Quick Chart Builder
@@ -98,6 +121,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
             <>
               <select
                 className="select"
+                aria-label="Table"
                 value={targetTable}
                 onChange={(e) => setTargetTable(e.target.value)}
               >
@@ -110,7 +134,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
               {isOld && !loading && <span className="pill pill-pk">File changed, stats are old</span>}
               {stats && (
                 <span className="meta-text">
-                  {formatNumber(stats.totalRows)} rows · {stats.columns.length} cols ·{' '}
+                  {formatCount(stats.totalRows, 'row')} · {formatCount(stats.columns.length, 'col')} ·{' '}
                   {stats.executionMs} ms
                 </span>
               )}
@@ -134,7 +158,7 @@ export const StatsPanel: React.FC<StatsPanelProps> = ({
       <div className="stats-view">
         {mode === 'profile' ? (
           <>
-            {error && <div className="banner banner-error">{error}</div>}
+            {error && <div className="banner banner-error" role="alert">{error}</div>}
             {loading && !stats && (
               <div className="empty-state">
                 <div className="spinner" />
@@ -272,7 +296,10 @@ const HistogramSvg: React.FC<{ bins: NumericHistogramBin[] }> = ({ bins }) => {
   const barW = Math.max(4, (w - gap * (bins.length - 1)) / bins.length);
 
   return (
-    <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+    <svg
+      role="img"
+      aria-label={`Histogram: ${bins.map((b) => `${b.min} to ${b.max}: ${b.count} rows`).join(', ')}`}
+      viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
       {bins.map((bin, i) => {
         const bh = (bin.count / maxCount) * innerH;
         const x = i * (barW + gap);
@@ -289,7 +316,7 @@ const HistogramSvg: React.FC<{ bins: NumericHistogramBin[] }> = ({ bins }) => {
               fillOpacity={0.85}
             >
               <title>
-                [{bin.min} – {bin.max}]: {bin.count} rows
+                [{bin.min} – {bin.max}]: {formatCount(bin.count, 'row')}
               </title>
             </rect>
             {(i === 0 || i === bins.length - 1 || i === Math.floor(bins.length / 2)) && (
@@ -311,6 +338,9 @@ const HistogramSvg: React.FC<{ bins: NumericHistogramBin[] }> = ({ bins }) => {
   );
 };
 
+// A table name can not have this character
+const QUERY_SOURCE = '\u0000query';
+
 const QuickChartBuilder: React.FC<{
   schema: SchemaSnapshot;
   defaultTable: string;
@@ -318,27 +348,39 @@ const QuickChartBuilder: React.FC<{
   reloadToken: number;
 }> = ({ schema, defaultTable, lastQueryResult, reloadToken }) => {
   const [source, setSource] = useState<string>(
-    lastQueryResult && lastQueryResult.rows.length > 0 ? '__query__' : defaultTable
+    lastQueryResult && lastQueryResult.rows.length > 0 ? QUERY_SOURCE : defaultTable
   );
-  const [dataset, setDataset] = useState<{ columns: string[]; rows: CellValue[][] } | null>(null);
+  const [loaded, setLoaded] = useState<{ source: string; data: ChartData } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [chartType, setChartType] = useState<ChartType>('bar');
-  const [xCol, setXCol] = useState('');
-  const [yCol, setYCol] = useState('');
-  const [agg, setAgg] = useState<AggFn>('count');
+  const [pickedX, setPickedX] = useState('');
+  const [pickedY, setPickedY] = useState('');
+  const [agg, setAgg] = useState<Aggregate>('count');
+
+  const queryData = useMemo((): ChartData | null => {
+    if (!lastQueryResult) return null;
+    const { columns, rows, rowCount, truncated } = lastQueryResult;
+    return { columns, rows, totalRows: truncated ? null : rowCount };
+  }, [lastQueryResult]);
 
   useEffect(() => {
-    if (source === '__query__' && lastQueryResult) {
-      setDataset({ columns: lastQueryResult.columns, rows: lastQueryResult.rows });
-      return;
-    }
-    if (!source || source === '__query__') return;
+    setError(null);
+    setLoading(false);
+    if (!source || source === QUERY_SOURCE) return;
     let cancelled = false;
     setLoading(true);
     host
       .getRows({ table: source, page: 1, pageSize: 1000 })
       .then((res) => {
-        if (!cancelled) setDataset({ columns: res.columns, rows: res.rows });
+        if (cancelled) return;
+        const data = { columns: res.columns, rows: res.rows, totalRows: res.totalRows };
+        setLoaded({ source, data });
+      })
+      .catch((err: Error) => {
+        if (cancelled) return;
+        setLoaded(null);
+        setError(err.message);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -346,76 +388,23 @@ const QuickChartBuilder: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [source, lastQueryResult, reloadToken]);
+  }, [source, reloadToken]);
 
-  useEffect(() => {
-    if (!dataset || dataset.columns.length === 0) return;
-    if (!dataset.columns.includes(xCol)) setXCol(dataset.columns[0]);
-    if (!dataset.columns.includes(yCol)) setYCol(dataset.columns[1] ?? dataset.columns[0]);
-  }, [dataset]);
+  // Never show rows of the previous source while the new one loads
+  const tableData = loaded?.source === source ? loaded.data : null;
+  const dataset = source === QUERY_SOURCE ? queryData : tableData;
+  const columns = dataset?.columns ?? [];
+  const xCol = columns.includes(pickedX) ? pickedX : (columns[0] ?? '');
+  const yCol = columns.includes(pickedY) ? pickedY : (columns[1] ?? xCol);
 
   const series = useMemo(() => {
-    if (!dataset || !xCol) return [];
-    const xIdx = dataset.columns.indexOf(xCol);
-    const yIdx = dataset.columns.indexOf(yCol);
-    if (xIdx < 0) return [];
-
-    if (chartType === 'histogram') {
-      const values = dataset.rows
-        .map((r) => cellToNumber(r[xIdx]))
-        .filter((n) => n !== null);
-      if (values.length === 0) return [];
-      const min = Math.min(...values);
-      const max = Math.max(...values);
-      if (min === max) return [{ label: String(min), value: values.length }];
-      const bins = Math.min(16, Math.max(5, Math.ceil(Math.sqrt(values.length))));
-      const width = (max - min) / bins;
-      const counts = new Array<number>(bins).fill(0);
-      for (const v of values) {
-        const idx = Math.min(bins - 1, Math.floor((v - min) / width));
-        counts[idx]++;
-      }
-      return counts.map((c, i) => ({
-        label: (min + i * width).toFixed(1),
-        value: c
-      }));
-    }
-
-    const groups = new Map<string, number[]>();
-    for (const r of dataset.rows) {
-      const rawX = r[xIdx];
-      const key =
-        rawX === null ? '(NULL)' : cellToPlainString(rawX);
-      const list = groups.get(key) ?? [];
-      if (agg === 'count') {
-        list.push(1);
-      } else if (yIdx >= 0) {
-        const n = cellToNumber(r[yIdx]);
-        if (n !== null) list.push(n);
-      }
-      groups.set(key, list);
-    }
-
-    const computed = Array.from(groups.entries()).map(([label, vals]) => {
-      let value = 0;
-      if (agg === 'count') value = vals.length;
-      else if (vals.length === 0) value = 0;
-      else if (agg === 'sum') value = vals.reduce((a, b) => a + b, 0);
-      else if (agg === 'avg') value = vals.reduce((a, b) => a + b, 0) / vals.length;
-      else if (agg === 'min') value = Math.min(...vals);
-      else if (agg === 'max') value = Math.max(...vals);
-      return { label, value: Math.round(value * 100) / 100 };
-    });
-
-    if (chartType === 'bar') {
-      computed.sort((a, b) => b.value - a.value);
-      return computed.slice(0, 20);
-    }
-    computed.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
-    return computed.slice(0, 50);
+    const x = dataset?.columns.indexOf(xCol) ?? -1;
+    const y = dataset?.columns.indexOf(yCol) ?? -1;
+    if (!dataset || x < 0) return { points: [], totalPoints: 0, skippedRows: 0 };
+    return buildChartSeries(dataset.rows, { type: chartType, aggregate: agg, x, y });
   }, [dataset, xCol, yCol, agg, chartType]);
-
-  const maxVal = Math.max(1, ...series.map((s) => s.value));
+  const { points } = series;
+  const range = chartRange(points);
   const svgW = 760;
   const svgH = 300;
   const padL = 56;
@@ -424,15 +413,16 @@ const QuickChartBuilder: React.FC<{
   const padB = 56;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padT - padB;
+  const yOf = (value: number) => padT + ((range.max - value) / (range.max - range.min)) * plotH;
 
   return (
     <div className="chart-builder">
       <div className="toolbar-group" style={{ justifyContent: 'space-between' }}>
         <div className="toolbar-group">
           <label className="meta-text">Source</label>
-          <select className="select" value={source} onChange={(e) => setSource(e.target.value)}>
+          <select className="select" aria-label="Chart source" value={source} onChange={(e) => setSource(e.target.value)}>
             {lastQueryResult && lastQueryResult.rows.length > 0 && (
-              <option value="__query__">Last SQL Query Result ({lastQueryResult.rowCount} rows)</option>
+              <option value={QUERY_SOURCE}>Last SQL Query Result ({formatCount(lastQueryResult.rowCount, 'row')})</option>
             )}
             {schema.tables.map((t) => (
               <option key={t.name} value={t.name}>
@@ -447,14 +437,14 @@ const QuickChartBuilder: React.FC<{
           </select>
 
           <label className="meta-text">Chart</label>
-          <select className="select" value={chartType} onChange={(e) => setChartType(e.target.value as ChartType)}>
+          <select className="select" aria-label="Chart type" value={chartType} onChange={(e) => setChartType(e.target.value as ChartType)}>
             <option value="bar">Bar Chart</option>
             <option value="line">Line Chart</option>
             <option value="histogram">Histogram</option>
           </select>
 
           <label className="meta-text">{chartType === 'histogram' ? 'Column' : 'X'}</label>
-          <select className="select" value={xCol} onChange={(e) => setXCol(e.target.value)}>
+          <select className="select" aria-label="X column" value={xCol} onChange={(e) => setPickedX(e.target.value)}>
             {dataset?.columns.map((c) => (
               <option key={c} value={c}>
                 {c}
@@ -465,7 +455,7 @@ const QuickChartBuilder: React.FC<{
           {chartType !== 'histogram' && (
             <>
               <label className="meta-text">Metric</label>
-              <select className="select" value={agg} onChange={(e) => setAgg(e.target.value as AggFn)}>
+              <select className="select" aria-label="Metric" value={agg} onChange={(e) => setAgg(e.target.value as Aggregate)}>
                 <option value="count">COUNT</option>
                 <option value="sum">SUM</option>
                 <option value="avg">AVG</option>
@@ -473,7 +463,7 @@ const QuickChartBuilder: React.FC<{
                 <option value="max">MAX</option>
               </select>
               {agg !== 'count' && (
-                <select className="select" value={yCol} onChange={(e) => setYCol(e.target.value)}>
+                <select className="select" aria-label="Metric column" value={yCol} onChange={(e) => setPickedY(e.target.value)}>
                   {dataset?.columns.map((c) => (
                     <option key={c} value={c}>
                       {c}
@@ -485,11 +475,17 @@ const QuickChartBuilder: React.FC<{
           )}
         </div>
         <span className="meta-text">
-          {loading ? 'Loading…' : `${dataset?.rows.length ?? 0} sampled rows`}
+          {loading ? 'Loading…' : dataset && describeSample(dataset, series)}
         </span>
       </div>
 
-      {series.length === 0 ? (
+      {error && (
+        <div className="banner banner-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      {points.length === 0 ? (
         <div className="empty-state" style={{ padding: 40 }}>
           <p>
             {chartType === 'histogram'
@@ -498,7 +494,10 @@ const QuickChartBuilder: React.FC<{
           </p>
         </div>
       ) : (
-        <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: '100%', maxHeight: 360, display: 'block' }}>
+        <svg
+          role="img"
+          aria-label={points.map((p) => `${p.label}: ${formatNumber(p.value)}`).join(', ')}
+          viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: '100%', maxHeight: 360, display: 'block' }}>
           {/* Gridlines */}
           {[0, 0.25, 0.5, 0.75, 1].map((t) => {
             const y = padT + plotH * (1 - t);
@@ -520,7 +519,7 @@ const QuickChartBuilder: React.FC<{
                   fill="var(--fg-muted)"
                   fontFamily="var(--font-mono)"
                 >
-                  {formatNumber(Math.round(maxVal * t * 10) / 10)}
+                  {formatNumber(range.min + (range.max - range.min) * t)}
                 </text>
               </g>
             );
@@ -532,17 +531,17 @@ const QuickChartBuilder: React.FC<{
                 fill="none"
                 stroke="var(--accent)"
                 strokeWidth={2.2}
-                points={series
+                points={points
                   .map((s, i) => {
-                    const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-                    const y = padT + plotH - (s.value / maxVal) * plotH;
+                    const x = padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+                    const y = yOf(s.value);
                     return `${x},${y}`;
                   })
                   .join(' ')}
               />
-              {series.map((s, i) => {
-                const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
-                const y = padT + plotH - (s.value / maxVal) * plotH;
+              {points.map((s, i) => {
+                const x = padL + (points.length === 1 ? plotW / 2 : (i / (points.length - 1)) * plotW);
+                const y = yOf(s.value);
                 return (
                   <g key={`${s.label}_${i}`}>
                     <circle cx={x} cy={y} r={3.5} fill="var(--accent)">
@@ -550,7 +549,7 @@ const QuickChartBuilder: React.FC<{
                         {s.label}: {formatNumber(s.value)}
                       </title>
                     </circle>
-                    {(series.length <= 12 || i % Math.ceil(series.length / 10) === 0) && (
+                    {(points.length <= 12 || i % Math.ceil(points.length / 10) === 0) && (
                       <text
                         x={x}
                         y={svgH - padB + 16}
@@ -566,12 +565,12 @@ const QuickChartBuilder: React.FC<{
               })}
             </>
           ) : (
-            series.map((s, i) => {
+            points.map((s, i) => {
               const gap = 6;
-              const bw = Math.max(6, (plotW - gap * (series.length - 1)) / series.length);
+              const bw = Math.max(6, (plotW - gap * (points.length - 1)) / points.length);
               const x = padL + i * (bw + gap);
-              const bh = (s.value / maxVal) * plotH;
-              const y = padT + plotH - bh;
+              const y = Math.min(yOf(s.value), yOf(0));
+              const bh = Math.abs(yOf(s.value) - yOf(0));
               return (
                 <g key={`${s.label}_${i}`}>
                   <rect

@@ -2,6 +2,7 @@ import type { QueryPlan } from '../db/queryPlan';
 import type {
   CellDetailRequest,
   CellDetailResponse,
+  ErLayout,
   ExportFormat,
   ExportRequest,
   QueryHistoryEntry,
@@ -31,6 +32,7 @@ export type WebviewToExtensionMessage =
   | { type: 'cancel' }
   | { type: 'exportSvg'; requestId: string; fileName: string; svgContent: string }
   | { type: 'saveQueryHistory'; history: QueryHistoryEntry[] }
+  | { type: 'saveErLayout'; layout: ErLayout }
   | { type: 'copyText'; text: string; label?: string };
 
 export type ExtensionToWebviewMessage =
@@ -39,6 +41,7 @@ export type ExtensionToWebviewMessage =
       schema: SchemaSnapshot;
       config: ViewerConfig;
       queryHistory: QueryHistoryEntry[];
+      erLayout: ErLayout | null;
     }
   | { type: 'fileChanged' }
   | { type: 'loadError'; message: string }

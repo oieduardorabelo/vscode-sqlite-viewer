@@ -5,6 +5,7 @@ import type { CellDetailRequest, CellDetailResponse, CellValue } from '@shared/d
 import { isBigIntCell, isBlobCell, isTruncatedTextCell } from '@shared/db/types';
 import {
   formatBytes,
+  formatCount,
   formatNumber,
   looksLikeUrl,
   tryPrettyJson
@@ -133,7 +134,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
   const isUrl = detail?.kind === 'text' && detail.text ? looksLikeUrl(detail.text) : false;
 
   return (
-    <aside className="inspector">
+    <aside className="inspector" aria-label={`Cell Inspector: ${cell.column}`}>
       <div className="inspector-header">
         <div style={{ minWidth: 0 }}>
           <div style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -142,10 +143,10 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
           <div className="meta-text">{cell.rowLabel}</div>
         </div>
         <div style={{ display: 'flex', gap: 4 }}>
-          <button type="button" className="btn btn-icon btn-sm" onClick={copyValue} title="Copy value">
+          <button type="button" className="btn btn-icon btn-sm" onClick={copyValue} title="Copy value" aria-label="Copy value">
             <IconCopy />
           </button>
-          <button type="button" className="btn btn-icon btn-sm" onClick={onClose} title="Close inspector">
+          <button type="button" className="btn btn-icon btn-sm" onClick={onClose} title="Close inspector" aria-label="Close inspector">
             <IconX />
           </button>
         </div>
@@ -186,7 +187,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
           </div>
         )}
 
-        {error && <div className="banner banner-error">{error}</div>}
+        {error && <div className="banner banner-error" role="alert">{error}</div>}
 
         {detail && detail.kind === 'null' && (
           <>
@@ -246,7 +247,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
             <div className="inspector-meta">
               <span className="pill pill-muted">TEXT</span>
               <span className="pill pill-muted">
-                {formatNumber(detail.totalLength ?? detail.text.length)} chars
+                {formatCount(detail.totalLength ?? detail.text.length, 'char')}
               </span>
               {prettyJson && <span className="pill pill-readonly">JSON</span>}
               {isUrl && <span className="pill pill-fk">URL</span>}
@@ -258,6 +259,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
                 <button
                   type="button"
                   className={`btn btn-sm ${viewMode === 'pretty' ? 'btn-primary' : ''}`}
+                  aria-pressed={viewMode === 'pretty'}
                   onClick={() => setViewMode('pretty')}
                 >
                   Pretty JSON
@@ -265,6 +267,7 @@ export const CellInspector: React.FC<CellInspectorProps> = ({
                 <button
                   type="button"
                   className={`btn btn-sm ${viewMode === 'raw' ? 'btn-primary' : ''}`}
+                  aria-pressed={viewMode === 'raw'}
                   onClick={() => setViewMode('raw')}
                 >
                   Raw

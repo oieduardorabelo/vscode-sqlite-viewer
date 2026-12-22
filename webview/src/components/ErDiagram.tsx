@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { SchemaSnapshot } from '@shared/db/types';
-import { formatNumber, shortType } from '../utils/format';
+import type { ErLayout, SchemaSnapshot, TableInfo } from '@shared/db/types';
+import { formatCount, formatNumber, shortType } from '../utils/format';
 import {
+  applySavedPositions,
   computeErLayout,
   ER_HEADER_HEIGHT,
   ER_ROW_HEIGHT,
-  getTableCardHeight,
   type NodePosition
 } from '../utils/layout';
 import { host } from '../vscode';
@@ -14,6 +14,8 @@ import { IconDownload, IconRefresh, IconSearch } from './Icons';
 interface ErDiagramProps {
   schema: SchemaSnapshot;
   selectedObject: string | null;
+  layout: ErLayout;
+  onLayoutChange: (layout: ErLayout) => void;
   onJumpToTable: (name: string) => void;
 }
 
@@ -23,18 +25,35 @@ interface Viewport {
   zoom: number;
 }
 
+const KEYBOARD_STEP = 20;
+/** The help text at the bottom of the canvas. */
+const HINT_HEIGHT = 36;
+const ARROW_STEPS: Record<string, [number, number]> = {
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0]
+};
+
+function describeCard(table: TableInfo): string {
+  const targets = [...new Set(table.foreignKeys.map((fk) => fk.toTable))];
+  const links = targets.length > 0 ? `, points to ${targets.join(', ')}` : '';
+  return `${table.type} ${table.name}, ${formatCount(table.columns.length, 'column')}${links}`;
+}
+
 export const ErDiagram: React.FC<ErDiagramProps> = ({
   schema,
   selectedObject,
+  layout,
+  onLayoutChange,
   onJumpToTable
 }) => {
-  const [compact, setCompact] = useState(false);
-  const [showViews, setShowViews] = useState(false);
+  const { compact, showViews } = layout;
   const [highlightQuery, setHighlightQuery] = useState('');
   const [hoveredTable, setHoveredTable] = useState<string | null>(null);
-  const [positions, setPositions] = useState<Record<string, NodePosition>>({});
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [isPanning, setIsPanning] = useState(false);
+  const [moveStatus, setMoveStatus] = useState('');
 
   const svgRef = useRef<SVGSVGElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -47,6 +66,21 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
   const nodes = useMemo(
     () => (showViews ? [...schema.tables, ...schema.views] : schema.tables),
     [schema.tables, schema.views, showViews]
+  );
+
+  const automatic = useMemo(() => computeErLayout(nodes, compact), [nodes, compact]);
+  const saved = useMemo(
+    () => applySavedPositions(automatic, layout.positions),
+    [automatic, layout.positions]
+  );
+  // The layout is only saved when the drag ends
+  const [dragged, setDragged] = useState<{ name: string; x: number; y: number } | null>(null);
+  const positions = useMemo(
+    () =>
+      dragged && Object.hasOwn(saved, dragged.name)
+        ? { ...saved, [dragged.name]: { ...saved[dragged.name], x: dragged.x, y: dragged.y } }
+        : saved,
+    [saved, dragged]
   );
 
   const edges = useMemo(() => {
@@ -94,43 +128,73 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
     const pad = 40;
     const contentW = maxX - minX + pad * 2;
     const contentH = maxY - minY + pad * 2;
-    const rect = wrap.getBoundingClientRect();
-    const zoom = Math.max(0.2, Math.min(1.25, Math.min(rect.width / contentW, rect.height / contentH)));
-    const x = (rect.width - (maxX - minX) * zoom) / 2 - minX * zoom;
-    const y = (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom;
+    const { width, height: fullHeight } = wrap.getBoundingClientRect();
+    const height = fullHeight - HINT_HEIGHT;
+    const zoom = Math.max(0.2, Math.min(1.25, Math.min(width / contentW, height / contentH)));
+    const x = (width - (maxX - minX) * zoom) / 2 - minX * zoom;
+    const y = (height - (maxY - minY) * zoom) / 2 - minY * zoom;
     setViewport({ x, y, zoom });
   }, []);
 
-  const resetLayout = useCallback(
-    (compactMode = compact) => {
-      const next = computeErLayout(nodes, compactMode);
-      setPositions(next);
-      requestAnimationFrame(() => fitToScreen(next));
-    },
-    [nodes, compact, fitToScreen]
-  );
-
-  // Initialize / recompute layout when table set changes
+  // Show everything when the set of tables or the size of the cards changes
+  const shape = `${compact}:${nodes.map((n) => n.name).join('\n')}`;
   useEffect(() => {
-    const next = computeErLayout(nodes, compact);
-    setPositions(next);
-    const t = setTimeout(() => fitToScreen(next), 30);
+    const t = setTimeout(() => fitToScreen(positions), 30);
     return () => clearTimeout(t);
-  }, [nodes.length, showViews, schema.metadata.fileName]);
+  }, [shape]);
 
-  // Adjust node heights when compact mode toggles
-  useEffect(() => {
-    setPositions((prev) => {
-      const next: Record<string, NodePosition> = {};
-      for (const n of nodes) {
-        const cur = prev[n.name];
-        if (cur) {
-          next[n.name] = { ...cur, height: getTableCardHeight(n, compact) };
-        }
+  const resetLayout = () => {
+    onLayoutChange({ ...layout, positions: {} });
+    requestAnimationFrame(() => fitToScreen(automatic));
+  };
+
+  /** Saves all tables, because the automatic place of the others can change later. */
+  const moveTable = (name: string, x: number, y: number) =>
+    onLayoutChange({
+      ...layout,
+      positions: {
+        ...layout.positions,
+        ...Object.fromEntries(Object.entries(positions).map(([n, p]) => [n, { x: p.x, y: p.y }])),
+        [name]: { x, y }
       }
-      return Object.keys(next).length === nodes.length ? next : computeErLayout(nodes, compact);
     });
-  }, [compact]);
+  // The state can be one render late when the drop comes
+  const dropRef = useRef<typeof dragged>(null);
+  const moveTableRef = useRef(moveTable);
+  moveTableRef.current = moveTable;
+
+  const handleCardKeyDown = (e: React.KeyboardEvent, name: string, pos: NodePosition) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onJumpToTable(name);
+      return;
+    }
+    const step = ARROW_STEPS[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const x = Math.round(pos.x + step[0] * KEYBOARD_STEP);
+    const y = Math.round(pos.y + step[1] * KEYBOARD_STEP);
+    moveTable(name, x, y);
+    showCard({ ...pos, x, y });
+    setMoveStatus(`${name} moved to ${x}, ${y}`);
+  };
+
+  /** Moves the canvas when Tab goes to a card outside of the view. */
+  const showCard = (pos: NodePosition) => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const { width, height } = wrap.getBoundingClientRect();
+    // The browser also scrolls to the focused card, which would shift the whole canvas
+    wrap.scrollTo(0, 0);
+    setViewport((v) => {
+      const inside = (start: number, size: number, offset: number, room: number) => {
+        const from = start * v.zoom + offset;
+        return from >= 0 && from + Math.min(size * v.zoom, room) <= room;
+      };
+      if (inside(pos.x, pos.width, v.x, width) && inside(pos.y, pos.height, v.y, height)) return v;
+      return { ...v, x: 24 - pos.x * v.zoom, y: 24 - pos.y * v.zoom };
+    });
+  };
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -145,19 +209,17 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
       } else {
         const dx = (e.clientX - drag.startX) / viewport.zoom;
         const dy = (e.clientY - drag.startY) / viewport.zoom;
-        setPositions((prev) => {
-          const cur = prev[drag.name];
-          if (!cur) return prev;
-          return {
-            ...prev,
-            [drag.name]: { ...cur, x: drag.origX + dx, y: drag.origY + dy }
-          };
-        });
+        dropRef.current = { name: drag.name, x: drag.origX + dx, y: drag.origY + dy };
+        setDragged(dropRef.current);
       }
     };
     const onUp = () => {
       dragRef.current = null;
       setIsPanning(false);
+      const drop = dropRef.current;
+      if (drop) moveTableRef.current(drop.name, drop.x, drop.y);
+      dropRef.current = null;
+      setDragged(null);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -269,6 +331,9 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
 
   return (
     <div className="er-view">
+      <div className="sr-only" role="status">
+        {moveStatus}
+      </div>
       <div className="toolbar">
         <div className="toolbar-group">
           <div className="search-input-wrap" style={{ width: 190 }}>
@@ -277,12 +342,14 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
               type="text"
               className="input"
               placeholder="Highlight table..."
+              aria-label="Highlight table"
               value={highlightQuery}
               onChange={(e) => setHighlightQuery(e.target.value)}
             />
           </div>
           <span className="meta-text">
-            {nodes.length} {showViews ? 'objects' : 'tables'} · {edges.length} foreign keys
+            {formatCount(nodes.length, showViews ? 'object' : 'table')} ·{' '}
+            {formatCount(edges.length, 'foreign key')}
           </span>
         </div>
 
@@ -290,7 +357,8 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
           <button
             type="button"
             className={`btn btn-sm ${compact ? 'btn-primary' : ''}`}
-            onClick={() => setCompact((v) => !v)}
+            aria-pressed={compact}
+            onClick={() => onLayoutChange({ ...layout, compact: !compact })}
           >
             {compact ? 'Full columns' : 'Compact'}
           </button>
@@ -298,7 +366,8 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
             <button
               type="button"
               className={`btn btn-sm ${showViews ? 'btn-primary' : ''}`}
-              onClick={() => setShowViews((v) => !v)}
+              aria-pressed={showViews}
+              onClick={() => onLayoutChange({ ...layout, showViews: !showViews })}
             >
               {showViews ? 'Hide views' : 'Show views'}
             </button>
@@ -308,6 +377,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
             className="btn btn-sm"
             onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
             title="Zoom out"
+            aria-label="Zoom out"
           >
             −
           </button>
@@ -319,6 +389,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
             className="btn btn-sm"
             onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(2.5, v.zoom * 1.15) }))}
             title="Zoom in"
+            aria-label="Zoom in"
           >
             +
           </button>
@@ -326,7 +397,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
             Fit
           </button>
           <button type="button" className="btn btn-sm" onClick={() => resetLayout()}>
-            <IconRefresh size={12} /> Layout
+            <IconRefresh size={12} /> Reset layout
           </button>
           <button type="button" className="btn btn-sm" onClick={() => void handleExportSvg()}>
             <IconDownload size={12} /> SVG
@@ -350,7 +421,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
           };
         }}
       >
-        <svg ref={svgRef} className="er-svg">
+        <svg ref={svgRef} className="er-svg" role="group" aria-label="ER diagram">
           <defs>
             <marker
               id="er-arrow"
@@ -458,6 +529,16 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                   transform={`translate(${pos.x}, ${pos.y})`}
                   opacity={dimmed ? 0.25 : 1}
                   style={{ cursor: 'move' }}
+                  className="er-card"
+                  tabIndex={0}
+                  role="button"
+                  aria-label={describeCard(table)}
+                  onFocus={() => {
+                    setHoveredTable(table.name);
+                    if (!dragRef.current) showCard(pos);
+                  }}
+                  onBlur={() => setHoveredTable(null)}
+                  onKeyDown={(e) => handleCardKeyDown(e, table.name, pos)}
                   onMouseEnter={() => setHoveredTable(table.name)}
                   onMouseLeave={() => setHoveredTable(null)}
                   onMouseDown={(e) => {
@@ -470,6 +551,10 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                       origX: pos.x,
                       origY: pos.y
                     };
+                  }}
+                  // A screen reader clicks without a mouse, so without a click count
+                  onClick={(e) => {
+                    if (e.detail === 0) onJumpToTable(table.name);
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -549,7 +634,8 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
                       fontSize={10.5}
                       fill="var(--fg-muted)"
                     >
-                      {table.columns.length} cols · {table.foreignKeys.length} FKs
+                      {formatCount(table.columns.length, 'col')} ·{' '}
+                      {formatCount(table.foreignKeys.length, 'FK')}
                     </text>
                   ) : (
                     table.columns.map((col, idx) => {
@@ -610,7 +696,7 @@ export const ErDiagram: React.FC<ErDiagramProps> = ({
         </svg>
 
         <div className="er-hint">
-          Drag tables to arrange · Scroll to zoom · Drag canvas to pan · Double-click table to browse data
+          Drag tables, or use Tab and arrow keys · Scroll to zoom · Drag canvas to pan · Double-click or Enter to browse data
         </div>
       </div>
     </div>

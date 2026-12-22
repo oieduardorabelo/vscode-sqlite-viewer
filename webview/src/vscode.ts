@@ -2,6 +2,7 @@ import type { QueryPlan } from '@shared/db/queryPlan';
 import type {
   CellDetailRequest,
   CellDetailResponse,
+  ErLayout,
   ExportFormat,
   ExportRequest,
   QueryHistoryEntry,
@@ -116,6 +117,10 @@ class HostBridge {
 
   saveQueryHistory(history: QueryHistoryEntry[]): void {
     this.post({ type: 'saveQueryHistory', history });
+  }
+
+  saveErLayout(layout: ErLayout): void {
+    this.post({ type: 'saveErLayout', layout });
   }
 
   getSchema(forceRefresh = false): Promise<SchemaSnapshot> {

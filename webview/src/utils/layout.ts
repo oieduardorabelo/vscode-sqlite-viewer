@@ -1,4 +1,4 @@
-import type { TableInfo } from '@shared/db/types';
+import type { ErLayout, TableInfo } from '@shared/db/types';
 
 export interface NodePosition {
   x: number;
@@ -11,6 +11,7 @@ export const ER_NODE_WIDTH = 236;
 export const ER_HEADER_HEIGHT = 34;
 export const ER_ROW_HEIGHT = 23;
 export const ER_COMPACT_HEIGHT = 56;
+const ER_NEW_TABLE_GAP = 48;
 
 export function getTableCardHeight(table: TableInfo, compact: boolean): number {
   if (compact) return ER_COMPACT_HEIGHT;
@@ -53,8 +54,7 @@ export function computeErLayout(
     }
   }
 
-  // Assign topological layer (depth from root tables with no outgoing FKs? Wait:
-  // a table that references another table is dependent on it, so parents go left!)
+  // Depth from the tables without foreign keys: parents go left
   const level = new Map<string, number>();
   const remaining = new Map(inDegree);
   const queue: string[] = [];
@@ -146,4 +146,25 @@ export function computeErLayout(
   }
 
   return positions;
+}
+
+/** Puts tables where the user left them. Tables that are new since then go below. */
+export function applySavedPositions(
+  automatic: Record<string, NodePosition>,
+  saved: ErLayout['positions']
+): Record<string, NodePosition> {
+  const names = Object.keys(automatic);
+  const known = names.filter((name) => Object.hasOwn(saved, name));
+  if (known.length === 0) return automatic;
+
+  const result: Record<string, NodePosition> = {};
+  for (const name of known) result[name] = { ...automatic[name], ...saved[name] };
+  const bottom = Math.max(...known.map((name) => result[name].y + result[name].height));
+  let x = Math.min(...known.map((name) => result[name].x));
+  for (const name of names) {
+    if (Object.hasOwn(result, name)) continue;
+    result[name] = { ...automatic[name], x, y: bottom + ER_NEW_TABLE_GAP };
+    x += ER_NODE_WIDTH + ER_NEW_TABLE_GAP;
+  }
+  return result;
 }

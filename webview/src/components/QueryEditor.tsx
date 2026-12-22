@@ -11,12 +11,15 @@ import {
   AUTO_RERUN_MAX_MS,
   cellToPlainString,
   compareNumericCells,
+  formatCount,
   formatNumber,
   formatRelativeTime,
   formatSqlBasic,
   isNumericCell
 } from '../utils/format';
+import { escapeIdent } from '@shared/db/sqlUtils';
 import type { QueryPlan } from '@shared/db/queryPlan';
+import { moveInGrid, type GridCell } from '../utils/gridKeys';
 import { host } from '../vscode';
 import { renderCell } from './DataGrid';
 import { ExportMenu } from './ExportMenu';
@@ -53,12 +56,22 @@ interface QueryEditorProps {
   selectedCellKey: string | null;
 }
 
+const ARIA_SORT = { asc: 'ascending', desc: 'descending' } as const;
+const cellId = (row: number, col: number) => `result-${row}-${col}`;
+
 type QueryView =
   | { kind: 'empty' }
   | { kind: 'running' }
   | { kind: 'error'; message: string }
   | { kind: 'rows'; result: QueryResponse; sql: string }
   | { kind: 'plan'; plan: QueryPlan; sql: string };
+
+const VIEW_STATUS: Record<Exclude<QueryView['kind'], 'rows'>, string> = {
+  empty: '',
+  running: 'Query is running',
+  error: '',
+  plan: 'Query plan is ready'
+};
 
 export const QueryEditor: React.FC<QueryEditorProps> = ({
   reloadToken,
@@ -192,20 +205,52 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   }, [history, historyFilter]);
 
   const activeTable = selectedObject ?? schema.tables[0]?.name;
+  const inspect = (row: number, col: number) => {
+    if (!result) return;
+    const { originalIndex, row: values } = displayRows[row];
+    onInspectCell({
+      sql: executedSql,
+      column: result.columns[col],
+      columnIndex: col,
+      rowIndex: originalIndex,
+      preview: values[col]
+    });
+    requestAnimationFrame(() =>
+      document.getElementById(cellId(row, col))?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    );
+  };
+
+  const getActiveCell = (): GridCell | null => {
+    const [source, index, col] = selectedCellKey?.split(':') ?? [];
+    if (!result || source !== 'query') return null;
+    const row = displayRows.findIndex((r) => r.originalIndex === Number(index));
+    return row < 0 ? null : { row, col: Number(col) };
+  };
+  const activeCell = getActiveCell();
+
+  const handleGridKeyDown = (e: React.KeyboardEvent) => {
+    if (!result || e.target !== e.currentTarget) return;
+    const size = { rows: displayRows.length, cols: result.columns.length };
+    const next = moveInGrid(e, activeCell, size);
+    if (!next) return;
+    e.preventDefault();
+    inspect(next.row, next.col);
+  };
+
   const snippets = useMemo(() => {
     const items: { label: string; query: string }[] = [];
     if (activeTable) {
       items.push({
         label: `SELECT * FROM ${activeTable}`,
-        query: `SELECT * FROM "${activeTable}"\nLIMIT 100;`
+        query: `SELECT * FROM ${escapeIdent(activeTable)}\nLIMIT 100;`
       });
       items.push({
         label: `COUNT ${activeTable}`,
-        query: `SELECT COUNT(*) AS row_count FROM "${activeTable}";`
+        query: `SELECT COUNT(*) AS row_count FROM ${escapeIdent(activeTable)};`
       });
       items.push({
         label: `PRAGMA table_info(${activeTable})`,
-        query: `PRAGMA table_info("${activeTable}");`
+        query: `PRAGMA table_info(${escapeIdent(activeTable)});`
       });
     }
     items.push({
@@ -213,12 +258,15 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
       query: `SELECT type, name, tbl_name\nFROM sqlite_master\nWHERE name NOT LIKE 'sqlite_%'\nORDER BY type, name;`
     });
     if (schema.tables.length >= 2) {
-      const fkTable = schema.tables.find((t) => t.foreignKeys.length > 0);
-      if (fkTable) {
-        const fk = fkTable.foreignKeys[0];
+      const fkTable = schema.tables.find((t) => t.foreignKeys.some((fk) => fk.targetExists));
+      const fk = fkTable?.foreignKeys.find((f) => f.targetExists);
+      if (fkTable && fk) {
+        const on = fkTable.foreignKeys
+          .filter((f) => f.id === fk.id)
+          .map((f) => `a.${escapeIdent(f.fromColumn)} = b.${escapeIdent(f.toColumn)}`);
         items.push({
           label: `JOIN ${fkTable.name} → ${fk.toTable}`,
-          query: `SELECT a.*, b.*\nFROM "${fkTable.name}" AS a\nJOIN "${fk.toTable}" AS b ON a."${fk.fromColumn}" = b."${fk.toColumn}"\nLIMIT 100;`
+          query: `SELECT a.*, b.*\nFROM ${escapeIdent(fkTable.name)} AS a\nJOIN ${escapeIdent(fk.toTable)} AS b ON ${on.join(' AND ')}\nLIMIT 100;`
         });
       }
     }
@@ -228,6 +276,12 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   return (
     <div className="query-view">
       <div className="query-main">
+        {/* Screen readers only announce a change of an element that was there before */}
+        <div className="sr-only" role="status">
+          {view.kind === 'rows'
+            ? formatCount(displayRows.length, 'row')
+            : VIEW_STATUS[view.kind]}
+        </div>
         <div className="toolbar">
           <div className="toolbar-group">
             <button
@@ -279,6 +333,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
             <button
               type="button"
               className={`btn ${showHistory ? 'btn-primary' : ''}`}
+              aria-expanded={showHistory}
               onClick={() => setShowHistory((v) => !v)}
             >
               <IconHistory />
@@ -315,16 +370,20 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
           </div>
         </div>
 
-        {view.kind === 'error' && <div className="banner banner-error">{view.message}</div>}
+        {view.kind === 'error' && (
+          <div className="banner banner-error" role="alert">
+            {view.message}
+          </div>
+        )}
 
         {result && (
           <div className="toolbar" style={{ padding: '5px 12px' }}>
             <div className="toolbar-group">
               <span className="meta-text" style={{ color: 'var(--fg)', fontWeight: 500 }}>
-                {formatNumber(displayRows.length)}
-                {resultFilter ? ` / ${formatNumber(result.rowCount)}` : ''} rows
+                {resultFilter && `${formatNumber(displayRows.length)} / `}
+                {formatCount(result.rowCount, 'row')}
               </span>
-              <span className="meta-text">· {result.columns.length} cols · {result.executionMs} ms</span>
+              <span className="meta-text">· {formatCount(result.columns.length, 'col')} · {result.executionMs} ms</span>
               {result.truncated && (
                 <span className="pill pill-pk">Capped at {formatNumber(maxQueryRows)}</span>
               )}
@@ -337,6 +396,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                   className="input"
                   style={{ height: 22 }}
                   placeholder="Filter results…"
+                  aria-label="Filter results"
                   value={resultFilter}
                   onChange={(e) => setResultFilter(e.target.value)}
                 />
@@ -346,7 +406,16 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
           </div>
         )}
 
-        <div className="grid-scroll">
+        <div
+          className="grid-scroll"
+          tabIndex={0}
+          role={result ? 'grid' : undefined}
+          aria-label={result ? 'Query result' : undefined}
+          aria-readonly={result ? 'true' : undefined}
+          aria-rowcount={result ? displayRows.length + 1 : undefined}
+          aria-activedescendant={activeCell ? cellId(activeCell.row, activeCell.col) : undefined}
+          onKeyDown={handleGridKeyDown}
+        >
           {view.kind === 'plan' && <PlanView plan={view.plan} />}
           {view.kind === 'empty' && (
             <div className="empty-state">
@@ -370,16 +439,22 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
             </div>
           )}
           {result && result.columns.length > 0 && (
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th className="row-num">#</th>
+            <table className="data-table" role="presentation">
+              <thead role="rowgroup">
+                <tr role="row" aria-rowindex={1}>
+                  <th className="row-num" role="presentation">#</th>
                   {result.columns.map((col, idx) => {
                     const isSorted = sort?.column === col;
                     return (
-                      <th key={`${col}_${idx}`}>
-                        <div
+                      <th
+                        key={`${col}_${idx}`}
+                        role="columnheader"
+                        aria-sort={isSorted ? ARIA_SORT[sort.direction] : 'none'}
+                      >
+                        <button
+                          type="button"
                           className="th-inner"
+                          title={`Sort by ${col}`}
                           onClick={() =>
                             setSort((prev) => {
                               if (!prev || prev.column !== col) return { column: col, direction: 'asc' };
@@ -391,33 +466,28 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                           <span className="th-name">{col}</span>
                           {isSorted &&
                             (sort.direction === 'asc' ? <IconSortUp /> : <IconSortDown />)}
-                        </div>
+                        </button>
                       </th>
                     );
                   })}
                 </tr>
               </thead>
-              <tbody>
+              <tbody role="rowgroup">
                 {displayRows.map(({ row, originalIndex }, displayIdx) => (
-                  <tr key={originalIndex}>
-                    <td className="row-num">{displayIdx + 1}</td>
+                  <tr key={originalIndex} role="row" aria-rowindex={displayIdx + 2}>
+                    <td className="row-num" role="presentation">{displayIdx + 1}</td>
                     {row.map((cell, cIdx) => {
                       const key = `query:${originalIndex}:${cIdx}`;
                       return (
                         <td
                           key={cIdx}
+                          id={cellId(displayIdx, cIdx)}
+                          role="gridcell"
+                          aria-selected={selectedCellKey === key}
                           className={`${isNumericCell(cell) ? 'cell-num' : ''} ${
                             selectedCellKey === key ? 'cell-selected' : ''
                           }`}
-                          onClick={() =>
-                            onInspectCell({
-                              sql: executedSql,
-                              column: result.columns[cIdx],
-                              columnIndex: cIdx,
-                              rowIndex: originalIndex,
-                              preview: cell
-                            })
-                          }
+                          onClick={() => inspect(displayIdx, cIdx)}
                         >
                           {renderCell(cell)}
                         </td>
@@ -454,6 +524,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                 className="input"
                 style={{ height: 24 }}
                 placeholder="Search history..."
+                aria-label="Search history"
                 value={historyFilter}
                 onChange={(e) => setHistoryFilter(e.target.value)}
               />
@@ -480,7 +551,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
                   <div className="history-sql">{item.sql}</div>
                   <div className="history-meta">
                     <span style={item.error ? { color: 'var(--error-fg)' } : undefined}>
-                      {item.error ? 'Error' : `${item.rowCount} rows · ${item.executionMs}ms`}
+                      {item.error ? 'Error' : `${formatCount(item.rowCount, 'row')} · ${item.executionMs}ms`}
                     </span>
                     <span>{formatRelativeTime(item.executedAt)}</span>
                   </div>
