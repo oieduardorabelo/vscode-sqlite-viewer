@@ -1,5 +1,5 @@
 // Every check that runs without VS Code. The pre-push hook and CI both use it.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const run = (name, command) =>
   new Promise((resolve) => {
@@ -16,7 +16,11 @@ const run = (name, command) =>
     });
   });
 
+const hasActionlint = spawnSync('actionlint', ['-version']).status === 0;
+if (!hasActionlint) console.log('- workflows: skipped, actionlint is not installed (CI runs it)');
+
 const independent = await Promise.all([
+  ...(hasActionlint ? [run('workflows', 'actionlint')] : []),
   run('typecheck', 'npm run typecheck'),
   run('test', 'npm test'),
   run('changelog', 'node scripts/checkChangelog.mjs'),

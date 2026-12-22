@@ -13,6 +13,7 @@ Rules that a script can check live in scripts, not here. If you find a new kind 
 | Release | GitHub **Actions → Publish**. Never tag or publish from a local machine |
 
 - The smoke test downloads VS Code. To use the installed one on macOS: `VSCODE_PATH="/Applications/Visual Studio Code.app/Contents/MacOS/Code" npm run test:smoke`
+- Before you change a workflow: `brew install actionlint shellcheck`, so `npm run check` lints it too. CI always does.
 - `npm install` turns on the pre-push hook, which runs `npm run check`. Do not skip it with `--no-verify`.
 
 ## Change workflow
