@@ -7,6 +7,7 @@ export interface ExportSource {
   columns: { name: string; isGenerated: boolean }[];
   /** CREATE statement of a real table, null for a view or a query. */
   createSql: string | null;
+  indexSql: string[];
 }
 
 interface ExportFormatSpec {
@@ -15,7 +16,7 @@ interface ExportFormatSpec {
   begin: (source: ExportSource) => string;
   /** Text of one row, with the separator from the row before it. */
   row: (source: ExportSource, values: RawValue[], index: number) => string;
-  end: (rowCount: number) => string;
+  end: (source: ExportSource, rowCount: number) => string;
 }
 
 /** Integers come as bigint and reals as number, so no format has to guess the type. */
@@ -51,17 +52,20 @@ function sqlLiteral(value: RawValue): string {
     return /[.e]/.test(text) ? text : `${text}.0`;
   }
   // A zero character would end the SQL text
-  if (value.includes('\0')) return `CAST(${blobLiteral(new TextEncoder().encode(value))} AS TEXT)`;
-  return `'${value.replace(/'/g, "''")}'`;
+  const parts = value.split('\0').map((part) => `'${part.replace(/'/g, "''")}'`);
+  return parts.length === 1 ? parts[0] : `(${parts.join(' || char(0) || ')})`;
+}
+
+/** So the file also works for a database that has the table. */
+function ifNotExists(createSql: string): string {
+  return createSql.replace(
+    /^(CREATE\s+(?:VIRTUAL\s+|UNIQUE\s+)?(?:TABLE|INDEX)\s+)(?:IF\s+NOT\s+EXISTS\s+)?/i,
+    '$1IF NOT EXISTS '
+  );
 }
 
 function createTableSql({ name, columns, createSql }: ExportSource): string {
-  if (createSql) {
-    return createSql.replace(
-      /^CREATE\s+(VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?/i,
-      (_match, virtual = '') => `CREATE ${virtual}TABLE IF NOT EXISTS `
-    );
-  }
+  if (createSql) return ifNotExists(createSql);
   const names = columns.map((c) => escapeIdent(c.name)).join(', ');
   return `CREATE TABLE IF NOT EXISTS ${escapeIdent(name)} (${names})`;
 }
@@ -87,7 +91,7 @@ export const EXPORT_FORMATS: Record<ExportFormat, ExportFormatSpec> = {
       // As a list of one, without its [ and ], so the indent is right
       return `${index === 0 ? '' : ','}${JSON.stringify([object], null, 2).slice(1, -2)}`;
     },
-    end: (rowCount) => (rowCount === 0 ? ']' : '\n]')
+    end: (_source, rowCount) => (rowCount === 0 ? ']' : '\n]')
   },
   sql: {
     label: 'SQL INSERT',
@@ -99,7 +103,7 @@ export const EXPORT_FORMATS: Record<ExportFormat, ExportFormatSpec> = {
       const literals = storedOnly(source, values).map(sqlLiteral);
       return `INSERT INTO ${escapeIdent(source.name)} (${columns.join(', ')}) VALUES (${literals.join(', ')});\n`;
     },
-    end: () => 'COMMIT;\n'
+    end: ({ indexSql }) => `${indexSql.map((sql) => `${ifNotExists(sql)};\n`).join('')}COMMIT;\n`
   },
   md: {
     label: 'Markdown',

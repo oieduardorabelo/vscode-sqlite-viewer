@@ -86,6 +86,11 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // Each action gets a number, so an old answer can not replace a newer one
+  const actionRef = useRef(0);
+  const historyRef = useRef(history);
+  historyRef.current = history;
+
   const show = (next: QueryView) => {
     setView(next);
     if (next.kind !== 'running') onResultChange?.(next.kind === 'rows' ? next.result : null);
@@ -94,6 +99,8 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   const execute = async (overrideSql?: string) => {
     const query = (overrideSql ?? sql).trim();
     if (!query || running) return;
+    const action = ++actionRef.current;
+    const showIfCurrent = (next: QueryView) => action === actionRef.current && show(next);
     show({ kind: 'running' });
     setSort(null);
     setResultFilter('');
@@ -101,15 +108,15 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
     const started = performance.now();
     const addToHistory = (outcome: Pick<QueryHistoryEntry, 'executionMs' | 'rowCount' | 'error'>) => {
       const entry = { id: `q_${Date.now()}`, sql: query, executedAt: Date.now(), ...outcome };
-      onHistoryChange([entry, ...history.filter((h) => h.sql !== query)].slice(0, 50));
+      onHistoryChange([entry, ...historyRef.current.filter((h) => h.sql !== query)].slice(0, 50));
     };
     try {
       const next = await host.runQuery(query, maxQueryRows);
-      show({ kind: 'rows', result: next, sql: query });
+      showIfCurrent({ kind: 'rows', result: next, sql: query });
       addToHistory({ executionMs: next.executionMs, rowCount: next.rowCount });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      show({ kind: 'error', message });
+      showIfCurrent({ kind: 'error', message });
       const executionMs = Math.round((performance.now() - started) * 100) / 100;
       addToHistory({ executionMs, rowCount: 0, error: message });
     }
@@ -126,9 +133,8 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   useEffect(() => {
     if (shownTokenRef.current === reloadToken) return;
     shownTokenRef.current = reloadToken;
-    const showIfCurrent = (next: QueryView) => {
-      if (shownTokenRef.current === reloadToken) show(next);
-    };
+    const action = ++actionRef.current;
+    const showIfCurrent = (next: QueryView) => action === actionRef.current && show(next);
     if (view.kind === 'plan') void explain(view.sql).then(showIfCurrent);
     if (view.kind !== 'rows') return;
     if (view.result.executionMs > AUTO_RERUN_MAX_MS) {
@@ -239,8 +245,9 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
               className="btn"
               disabled={running || !sql.trim()}
               onClick={() => {
+                const action = ++actionRef.current;
                 show({ kind: 'running' });
-                void explain(sql.trim()).then(show);
+                void explain(sql.trim()).then((next) => action === actionRef.current && show(next));
               }}
               title="Show how SQLite runs this query, and which tables it reads completely"
             >

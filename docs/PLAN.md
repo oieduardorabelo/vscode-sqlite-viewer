@@ -89,7 +89,7 @@ Status: `todo`, `doing`, `done` (published and seen live).
 | 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | done |
 | 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | doing |
 | 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | doing |
-| 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | todo |
+| 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | doing |
 | 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | todo |
 
 Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
@@ -119,3 +119,9 @@ Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
 - Files are read in the order sidecars, main, sidecars, sidecars. If a new `-wal` or `-journal` started in between, all is read again.
 - Changes are found by polling 3 files each 1.5 s, only while the tab is visible. File events do not come for remote files, and come late on Windows for files that stay open.
 - After a reload, a query or stats that took over 1 s does not run again by itself.
+
+**0.5.0**
+
+- The tests import the exported SQL with real SQLite (`node:sqlite`), and compare value, type and bytes of every cell. sql.js gives integers as `bigint` and reals as `number`, so `10` and `10.0` stay different.
+- A SQL export has the `CREATE TABLE`, the rows, and the indexes. Not included: triggers, and hidden `rowid` values (this matters for FTS tables, where other tables point to the `rowid`).
+- The plan marks a full scan of a normal table, and a temporary index. For virtual tables SQLite does not say it, so the plan does not either.

@@ -35,7 +35,9 @@ A fast, read-only, zero-native-dependency VS Code extension for visualizing SQLi
 - **Keyboard Navigation**: Click a cell in the grid and use Arrow keys to move, `Cmd/Ctrl+C` to copy the active cell, `Cmd/Ctrl+Shift+C` to copy the entire row as JSON, and `Esc` to close the inspector.
 - **Cell Inspector**: Side drawer for inspecting NULLs, numbers (with Unix epoch timestamp hint & hex), long text, pretty/raw JSON, URLs, BLOB hex + ASCII dumps, inline image previews, and one-click **Copy Row (JSON / Markdown)**.
 - **SQL Autocomplete**: Tables, views, columns, functions, and keywords while you type. It knows aliases, subqueries, and `WITH`, and quotes names such as `"order items"` for you.
-- **SQL Query Editor**: Run read-only queries (`Cmd/Ctrl+Enter`), basic SQL formatting (`Cmd/Ctrl+Shift+F`), schema snippets, execution timing, persistent per-file history, sortable/filterable results, and CSV/JSON export.
+- **SQL Query Editor**: Run read-only queries (`Cmd/Ctrl+Enter`), basic SQL formatting (`Cmd/Ctrl+Shift+F`), schema snippets, execution timing, persistent per-file history, sortable/filterable results.
+- **Query Plan**: Press **Explain** to see how SQLite runs a query. Full table scans and temporary indexes are marked.
+- **Export**: Tables, filtered views, and query results as CSV, JSON, SQL `INSERT`, or Markdown. The SQL file has the table, its rows, and its indexes (no triggers), so you can import it with `sqlite3 new.db < file.sql`.
 - **Interactive ER Diagram**: Auto-laid-out SVG schema graph with FK edges, draggable table cards, pan/zoom/fit, hover highlighting, compact/full toggle, views toggle, double-click jump-to-table, and SVG export.
 - **Summary Stats & Charts**: Per-column cardinality, null %, min/max/avg/median/sum, numeric histograms, categorical top-value bars, and a **Quick Chart Builder** (Bar / Line / Histogram) for tables or your latest SQL query result.
 

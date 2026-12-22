@@ -5,6 +5,7 @@ import {
   buildWhereClause,
   detectMimeFromBytes,
   escapeIdent,
+  escapeMarkdown,
   safeFileName,
   splitSqlStatements,
   stripSqlCommentsAndLiterals,
@@ -92,8 +93,13 @@ describe('sqlUtils', () => {
     assert.equal(detectMimeFromBytes(new Uint8Array([0x01, 0x02, 0x03])), undefined);
   });
 
+  it('escapes Markdown, but not names with underscores', () => {
+    assert.equal(escapeMarkdown('**a** <br> [x] customer_id _b_ a|b'), '\\*\\*a\\*\\* \\<br> \\[x\\] customer_id \\_b\\_ a\\|b');
+  });
+
   it('gives duplicate column names a number', () => {
     assert.deepEqual(uniqueNames(['id', 'id', 'name']), ['id', 'id_2', 'name']);
+    assert.deepEqual(uniqueNames(['x', 'X']), ['x', 'X_2']);
     assert.equal(new Set(uniqueNames(['a', 'a', 'a_2', 'a'])).size, 4);
   });
 

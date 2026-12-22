@@ -50,6 +50,12 @@ describe('DbClient', () => {
     fs.rmSync(dir, { recursive: true });
   });
 
+  it('keeps a byte order mark and zero characters in text', async () => {
+    await open();
+    const { rows } = await client.call('executeQuery', 'SELECT char(65279, 65), char(65, 0, 66)', 10);
+    assert.deepEqual(rows, [['\uFEFFA', 'A\0B']]);
+  });
+
   it('rejects calls when no database is open', async () => {
     await open();
     client.dispose();

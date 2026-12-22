@@ -337,22 +337,26 @@ describe('SqliteService integration', () => {
         (NULL, 1.7976931348623157e308, '', NULL, '10'),
         (0, 9e999, 'zażółć 🎉', x'41', -9e999),
         (-5, 5e-324, NULL, NULL, 1e21),
-        (1, -0.30000000000000004, 'x', NULL, x'10');
+        (1, -0.30000000000000004, char(65, 0, 39, 0), NULL, x'10');
+      CREATE UNIQUE INDEX "i x" ON "odd ""name""\" (id, t);
       CREATE VIEW v AS SELECT id, t AS "a b" FROM "odd ""name""";
     `;
     const db = await openSql(setup);
     const original = new DatabaseSync(':memory:');
     original.exec(setup);
     const dump = (from: DatabaseSync, table: string, columns: string[]) =>
-      from.prepare(`SELECT ${columns.map((c, i) => `typeof(${c}) AS t${i}, quote(${c}) AS q${i}`).join(', ')} FROM ${table} ORDER BY id`).all();
+      from.prepare(`SELECT ${columns.map((c, i) => `typeof(${c}) AS t${i}, quote(${c}) AS q${i}, hex(${c}) AS h${i}`).join(', ')} FROM ${table} ORDER BY id`).all();
 
     const imported = new DatabaseSync(':memory:');
     const exported = exportText(db, { source: 'table', table: 'odd "name"' }, 'sql');
     imported.exec(exported);
+    // Again into the same database: tables exist, rows with the same key do not repeat
+    assert.throws(() => imported.exec(exported), /UNIQUE/);
+    imported.exec('ROLLBACK');
     const columns = ['id', 'i', 'r', 't', 'b', 'anything', 'twice'];
     const name = '"odd ""name"""';
     assert.deepEqual(dump(imported, name, columns), dump(original, name, columns));
-    const ddl = (from: DatabaseSync) => from.prepare(`SELECT sql FROM sqlite_master WHERE type = 'table'`).get();
+    const ddl = (from: DatabaseSync) => from.prepare(`SELECT sql FROM sqlite_master WHERE type <> 'view'`).all();
     assert.deepEqual(ddl(imported), ddl(original));
 
     imported.exec(exportText(db, { source: 'table', table: 'v' }, 'sql'));
@@ -399,7 +403,9 @@ describe('SqliteService integration', () => {
     const counter = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) SELECT * FROM n';
     assert.deepEqual(kinds(counter).fullScans, []);
     assert.deepEqual(kinds('SELECT * FROM (SELECT title FROM books LIMIT 2) s').fullScans, ['books']);
-    assert.deepEqual(kinds("SELECT * FROM json_each('[1]')").fullScans, []);
+    assert.deepEqual(kinds("SELECT * FROM json_each('[1]')"), { fullScans: [], kinds: ['virtual'] });
+    const hidden = 'WITH x AS MATERIALIZED (SELECT title FROM books AS x) SELECT * FROM x';
+    assert.deepEqual(kinds(hidden).fullScans, ['x']);
     assert.throws(() => service.getQueryPlan('DELETE FROM books'), /Read-only/);
   });
 

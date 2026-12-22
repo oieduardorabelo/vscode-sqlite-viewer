@@ -45,16 +45,28 @@ export const MAX_BLOB_INSPECT_BYTES = 1024 * 1024; // 1 MB
 export const MAX_TEXT_INSPECT_BYTES = 512 * 1024; // 512k chars
 
 
+/** The default decoder of sql.js removes a byte order mark at the start of a text. */
+class ExactTextDecoder extends TextDecoder {
+  constructor(label?: string) {
+    super(label, { ignoreBOM: true });
+  }
+}
+
 let cachedSqlModule: SqlJsStatic | null = null;
 
 async function getSqlModule(wasmBinary?: Uint8Array): Promise<SqlJsStatic> {
   if (cachedSqlModule) return cachedSqlModule;
   const options = wasmBinary ? { wasmBinary: wasmBinary.buffer.slice(wasmBinary.byteOffset, wasmBinary.byteOffset + wasmBinary.byteLength) as ArrayBuffer } : undefined;
-  cachedSqlModule = await initSqlJs(options);
+  const DefaultDecoder = globalThis.TextDecoder;
+  globalThis.TextDecoder = ExactTextDecoder;
+  try {
+    cachedSqlModule = await initSqlJs(options);
+  } finally {
+    globalThis.TextDecoder = DefaultDecoder;
+  }
   return cachedSqlModule;
 }
 
-/** Reads the current row without rounding integers over 2^53. */
 /** Integers come as bigint, so they are not mixed up with reals. */
 function readTypedRow(stmt: Statement): RawValue[] {
   // The type package does not know the config argument yet
@@ -810,12 +822,13 @@ export class SqliteService {
         name: table?.name ?? 'query_result',
         columns:
           table?.columns ?? uniqueNames(stmt.getColumnNames()).map((name) => ({ name, isGenerated: false })),
-        createSql: table?.type === 'table' ? table.sql : null
+        createSql: table?.type === 'table' ? table.sql : null,
+        indexSql: (table?.indexes ?? []).map((index) => index.sql).filter((text) => text !== null)
       };
       yield spec.begin(source);
       let count = 0;
       while (stmt.step()) yield spec.row(source, readTypedRow(stmt), count++);
-      yield spec.end(count);
+      yield spec.end(source, count);
     } finally {
       stmt.free();
     }

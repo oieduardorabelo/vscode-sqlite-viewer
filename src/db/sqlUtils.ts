@@ -524,7 +524,9 @@ export function bytesToHex(bytes: Uint8Array, maxBytes = bytes.length): string {
 
 /** For one cell of a Markdown table. */
 export function escapeMarkdown(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r\n?|\n/g, ' ');
+  return text
+    .replace(/[\\`*[\]<|~]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\$&')
+    .replace(/\r\n?|\n/g, ' ');
 }
 
 const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase());
@@ -568,15 +570,17 @@ export function bytesToBase64(bytes: Uint8Array): string {
 
 /** Makes repeated result names unique: id, id_2. Objects and sorting need one name per column. */
 export function uniqueNames(names: string[]): string[] {
-  const used = new Set(names);
+  // For SQLite, "x" and "X" are the same column
+  const key = (name: string) => name.toLowerCase();
+  const used = new Set(names.map(key));
   const seen = new Set<string>();
   return names.map((name) => {
     let unique = name;
-    for (let n = 2; seen.has(unique); n++) {
+    for (let n = 2; seen.has(key(unique)); n++) {
       const candidate = `${name}_${n}`;
-      if (!used.has(candidate) && !seen.has(candidate)) unique = candidate;
+      if (!used.has(key(candidate)) && !seen.has(key(candidate))) unique = candidate;
     }
-    seen.add(unique);
+    seen.add(key(unique));
     return unique;
   });
 }

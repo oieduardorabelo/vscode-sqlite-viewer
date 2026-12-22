@@ -27,9 +27,9 @@ export const PlanView: React.FC<{ plan: QueryPlan }> = ({ plan }) => {
       <p>
         {plan.steps.length === 0
           ? 'SQLite has no plan for this statement.'
-          : names
+          : plan.fullScans.length > 0
             ? `Reads all rows of: ${names}.`
-            : 'No full table scans.'}
+            : 'No full scans of normal tables.'}
       </p>
       <StepList steps={plan.steps} />
     </div>
