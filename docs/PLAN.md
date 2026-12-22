@@ -89,7 +89,7 @@ Status: `todo`, `doing`, `done` (published and seen live).
 | 0.2.2 Solid | Large files, Windows and macOS in CI, light theme | 50, 150 and 500 MB tested, real limits in README, CI green on 3 systems | done |
 | 0.3.0 Write SQL | SQL autocomplete | Works with aliases and quoted names | done |
 | 0.4.0 Fresh data | Rows from the `-wal` file, reload when the file changes | Rows match what SQLite itself returns | done |
-| 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | doing |
+| 0.5.0 Understand and share | Query plan view, export as `INSERT` and Markdown | Full table scans are marked, exported SQL imports back correctly | done |
 | 1.0.0 Polish | Keyboard and screen reader support, saved ER layout, new screenshots | No known data bugs, all features in the smoke test. The owner publishes it | ready, the owner publishes |
 
 Not in this plan: edit mode, schema diff, files too big for memory, Open VSX.
