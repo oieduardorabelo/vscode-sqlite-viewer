@@ -18,6 +18,7 @@ import {
 import { host } from '../vscode';
 import { renderCell } from './DataGrid';
 import { ExportMenu } from './ExportMenu';
+import { SqlInput } from './SqlInput';
 import {
   IconHistory,
   IconPlay,
@@ -72,9 +73,6 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
   const [sort, setSort] = useState<SortSpec | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const lineNumsRef = useRef<HTMLDivElement>(null);
-
-  const lineCount = useMemo(() => Math.max(1, sql.split('\n').length), [sql]);
 
   const execute = async (overrideSql?: string) => {
     const query = (overrideSql ?? sql).trim();
@@ -118,30 +116,6 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
       onHistoryChange(next);
     } finally {
       setRunning(false);
-    }
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-      e.preventDefault();
-      void execute();
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
-      e.preventDefault();
-      onSqlChange(formatSqlBasic(sql));
-      return;
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const target = e.currentTarget;
-      const start = target.selectionStart;
-      const end = target.selectionEnd;
-      const next = `${sql.slice(0, start)}  ${sql.slice(end)}`;
-      onSqlChange(next);
-      requestAnimationFrame(() => {
-        target.selectionStart = target.selectionEnd = start + 2;
-      });
     }
   };
 
@@ -255,7 +229,7 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
               </button>
             )}
             <span className="pill pill-readonly">READ-ONLY SQL</span>
-            <span className="meta-text">⌘/Ctrl+Enter to execute</span>
+            <span className="meta-text">⌘/Ctrl+Enter to run · Ctrl+Space for suggestions</span>
           </div>
           <div className="toolbar-group">
             <button
@@ -270,27 +244,13 @@ export const QueryEditor: React.FC<QueryEditorProps> = ({
         </div>
 
         <div className="editor-pane">
-          <div className="editor-wrap">
-            <div className="line-numbers" ref={lineNumsRef}>
-              {Array.from({ length: lineCount }, (_, i) => (
-                <div key={i}>{i + 1}</div>
-              ))}
-            </div>
-            <textarea
-              ref={textareaRef}
-              className="sql-textarea"
-              spellCheck={false}
-              value={sql}
-              onChange={(e) => onSqlChange(e.target.value)}
-              onKeyDown={handleKeyDown}
-              onScroll={(e) => {
-                if (lineNumsRef.current) {
-                  lineNumsRef.current.scrollTop = e.currentTarget.scrollTop;
-                }
-              }}
-              placeholder="-- Write a read-only SELECT, WITH, EXPLAIN, or PRAGMA query..."
-            />
-          </div>
+          <SqlInput
+            schema={schema}
+            sql={sql}
+            onSqlChange={onSqlChange}
+            onRun={() => void execute()}
+            textareaRef={textareaRef}
+          />
           <div className="snippet-strip">
             <span style={{ fontSize: 10.5, color: 'var(--fg-muted)', marginRight: 2 }}>
               Snippets:

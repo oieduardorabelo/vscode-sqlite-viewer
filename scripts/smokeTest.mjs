@@ -163,15 +163,22 @@ async function until(label, body, { inPage = false, limitMs = Infinity } = {}) {
 const selectTable = (name) =>
   `const item = all('.sidebar *').find((e) => !e.children.length && e.textContent.trim() === '${name}');
    item?.click(); return Boolean(item);`;
-const typeSql = (sql) => `
+const typeSql = (sql, cursor = sql.length) => `
   const box = doc.querySelector('.sql-textarea');
   if (!box) { button('SQL')?.click(); return false; }
   const win = doc.defaultView;
   Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set.call(box, ${JSON.stringify(sql)});
+  box.focus();
+  box.setSelectionRange(${cursor}, ${cursor});
   box.dispatchEvent(new win.Event('input', { bubbles: true }));
   return true;`;
 const ENDLESS_SQL =
   'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n;';
+
+async function pressKey(key) {
+  const event = JSON.stringify({ key, bubbles: true, cancelable: true });
+  await until(`presses ${key}`, `doc.activeElement.dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', ${event})); return true;`);
+}
 
 const screenshots = process.env.SMOKE_SCREENSHOTS;
 async function showView(name, ready) {
@@ -226,6 +233,19 @@ try {
   await until('runs a query after the cancel', `
     if (all('.data-table tbody td').some((td) => td.textContent.trim() === '42')) return true;
     button('Run')?.click(); return false;`);
+  await until('types an alias and a dot', typeSql('SELECT o. FROM orders o;', 9));
+  await until('suggests columns of that table', `return all('.completion-label').some((e) => e.textContent === 'customer_id');`);
+  await pressKey('ArrowDown');
+  await pressKey('Enter');
+  await until('Enter accepts the second one', `
+    return doc.querySelector('.sql-textarea').value === 'SELECT o.customer_id FROM orders o;' && !doc.querySelector('.completion-list');`);
+  if (screenshots) {
+    await until('types part of a column', typeSql('SELECT o.status, c.\nFROM orders o JOIN customers c ON c.id = o.customer_id;', 19));
+    await until('shows suggestions', `return all('.completion-item').length > 3;`);
+    fs.mkdirSync(screenshots, { recursive: true });
+    await saveScreenshot(path.join(screenshots, 'Autocomplete.png'));
+  }
+  await until('types a query again', typeSql('SELECT 42;'));
   await until('Open in SQL replaces it', `
     if (doc.querySelector('.sql-textarea')?.value.includes('FROM "customers"')) return true;
     (button('Open in SQL') ?? button('Data'))?.click(); return false;`);
