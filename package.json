@@ -1,0 +1,113 @@
+{
+  "name": "vscode-sqlite-viewer",
+  "displayName": "SQLite Viewer",
+  "description": "Fast, read-only SQLite database visualizer with data grid, cell inspector, SQL query editor, interactive ER diagram, charts, and CSV/JSON export.",
+  "version": "0.1.0",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Data Science",
+    "Other"
+  ],
+  "keywords": [
+    "sqlite",
+    "database",
+    "sql",
+    "viewer",
+    "er diagram",
+    "wasm"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "sqliteViewer.database",
+        "displayName": "SQLite Viewer",
+        "selector": [
+          { "filenamePattern": "*.sqlite" },
+          { "filenamePattern": "*.sqlite3" },
+          { "filenamePattern": "*.db" },
+          { "filenamePattern": "*.db3" },
+          { "filenamePattern": "*.s3db" }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "sqliteViewer.openDatabase",
+        "title": "Open Database...",
+        "category": "SQLite Viewer"
+      },
+      {
+        "command": "sqliteViewer.openWithViewer",
+        "title": "Open with SQLite Viewer",
+        "category": "SQLite Viewer"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "sqliteViewer.openWithViewer",
+          "when": "resourceExtname =~ /\\.(sqlite|sqlite3|db|db3|s3db)$/i",
+          "group": "navigation@100"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SQLite Viewer",
+      "properties": {
+        "sqliteViewer.defaultPageSize": {
+          "type": "number",
+          "enum": [25, 50, 100, 250, 500],
+          "default": 100,
+          "description": "Default number of rows per page in the table data grid."
+        },
+        "sqliteViewer.maxQueryRows": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 100,
+          "maximum": 50000,
+          "description": "Maximum number of rows returned to the webview for custom SQL queries."
+        },
+        "sqliteViewer.maxFileSizeMb": {
+          "type": "number",
+          "default": 150,
+          "minimum": 10,
+          "maximum": 1024,
+          "description": "Warn before loading SQLite files larger than this size (in MB) into memory."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "npm run build:ext && npm run build:webview",
+    "build:ext": "node esbuild.mjs",
+    "build:webview": "vite build --config webview/vite.config.ts",
+    "watch:ext": "node esbuild.mjs --watch",
+    "dev:webview": "vite --config webview/vite.config.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p webview/tsconfig.json",
+    "test": "node scripts/runTests.mjs",
+    "create-sample-db": "node scripts/createSampleDb.mjs"
+  },
+  "dependencies": {
+    "sql.js": "^1.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/sql.js": "^1.4.9",
+    "@types/vscode": "^1.85.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.25.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}
